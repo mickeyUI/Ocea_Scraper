@@ -1,0 +1,22 @@
+# Firebase configuration 
+ScraperScript/firebase-service-account.json
+
+# Telegram session files
+ScraperScript/*.session
+ScraperScript/*.session-journal
+
+# virtual environments
+ScraperScript/.venv/
+ScraperScript/env/
+
+#Python cache
+**/__pycache__/
+*.py[cod]
+
+# =========================================================================
+# 4. Global System Files
+# =========================================================================
+.DS_Store
+Thumbs.db**/.env*
+ScraperScript/.env
+.env

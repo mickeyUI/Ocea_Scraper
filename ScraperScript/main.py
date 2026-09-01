@@ -1,0 +1,89 @@
+from fastapi import FastAPI
+from pydantic import BaseModel
+from anyio import open_file
+import os
+import json
+from Scrapper import scraper
+from Process import Process
+from firebase_client import getTodaysPosts
+from fastapi.middleware.cors import CORSMiddleware
+
+
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+JSON_FILE_PATH = "./unprocessed.json"
+
+class UnprocessedData(BaseModel):
+    id: int
+    content: str
+    language: str = None
+    image: str = None
+    source: str
+    scrapedAt: str = None
+    PostedAt: str = None
+
+class LstOfUnprocessedData(BaseModel):
+    queued : list[UnprocessedData]
+
+# Start scrapping
+@app.put("/startScrapping")
+async def Start():
+    await scraper()
+    return "sucess"
+    # retrun someting when the scrapping ends
+
+# for accessing and updating unprocessed data
+@app.get("/getUnprocessed")
+async def GetUnprocessed():
+    async with await open_file(JSON_FILE_PATH, mode="r") as f:
+        content = await f.read()
+        stringified = json.loads(content)
+    return stringified
+
+@app.put("/editUnprocessed")
+async def EditUnprocessed(data: UnprocessedData):
+    # 1. Read existing data
+    async with await open_file(JSON_FILE_PATH, mode="r") as f:
+        content = await f.read()
+        current_data = json.loads(content)
+    
+    for unprocessed in current_data:
+        if unprocessed["id"] == data.id:
+            unprocessed.update({
+                "id": data.id,
+                "content": data.content,
+                "image": data.image,
+                "source": data.source})
+    # 3. Write back to disk
+    async with await open_file(JSON_FILE_PATH, mode="w") as f:
+        await f.write(json.dumps(current_data, indent=4, ensure_ascii=False))
+        
+    return {"status": "success", "updated_data": current_data}
+
+@app.put("/clearUnprocessed")
+async def ClearUnprocessed():
+    async with await open_file( JSON_FILE_PATH, mode="w") as f:
+        await f.write(json.dumps({}))
+    return "cleared"
+
+@app.post("/process")
+async def ProcessAndPost(data: LstOfUnprocessedData):
+    try:
+        for prePost in data.queued:
+            await Process(prePost)
+    except Exception as e:
+        print(f"failed posting {str(e)}")
+    return "sucess"
+
+@app.get("/getProcessed")
+async def getProcessed():
+    Processed =  getTodaysPosts()
+    return Processed
