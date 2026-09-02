@@ -48,7 +48,7 @@ export default function Dashboard() {
     try {
       setIsScraping(true);
       console.log("Starting scraper...");
-
+      const res = await api.startScrapping();
       const fetchedUprocessed = await api.getUnprocessed();
       setUnprocessed(fetchedUprocessed);
       // TODO:
@@ -71,10 +71,7 @@ export default function Dashboard() {
 
     try {
       setIsClearing(true);
-
-      // TODO:
-      // Call backend endpoint to clear unprocessed articles.
-
+      const res = await api.clearUnprocessed();
       setUnprocessed([]);
     } catch (error) {
       console.error("Failed to clear list:", error);

@@ -7,7 +7,7 @@ from Scrapper import scraper
 from Process import Process
 from firebase_client import getTodaysPosts
 from fastapi.middleware.cors import CORSMiddleware
-
+from datetime import datetime, timezone
 
 app = FastAPI()
 
@@ -20,6 +20,7 @@ app.add_middleware(
 )
 
 JSON_FILE_PATH = "./unprocessed.json"
+
 
 class UnprocessedData(BaseModel):
     id: int
@@ -68,19 +69,19 @@ async def EditUnprocessed(data: UnprocessedData):
         
     return {"status": "success", "updated_data": current_data}
 
-@app.put("/clearUnprocessed")
+@app.delete("/clearUnprocessed")
 async def ClearUnprocessed():
     async with await open_file( JSON_FILE_PATH, mode="w") as f:
-        await f.write(json.dumps({}))
+        await f.write(json.dumps([]))
     return "cleared"
 
 @app.post("/process")
 async def ProcessAndPost(data: LstOfUnprocessedData):
-    try:
-        for prePost in data.queued:
+    for prePost in data.queued:
+        try:
             await Process(prePost)
-    except Exception as e:
-        print(f"failed posting {str(e)}")
+        except Exception as e:
+            print(f"failed posting {str(e)}")
     return "sucess"
 
 @app.get("/getProcessed")

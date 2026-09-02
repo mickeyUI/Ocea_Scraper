@@ -152,7 +152,7 @@ async def scraper():
                 "id": message.id,
                 "content": raw_text,
                 "language": original_language,
-                "imgPath": imagePath,
+                "image": imagePath,
                 "source": c,
                 "postedAt":message.date.replace(tzinfo=timezone.utc).isoformat(),
                 "scrapedAt": datetime.now(timezone.utc).isoformat()
@@ -165,4 +165,18 @@ async def scraper():
         await f.write(json.dumps(editable, indent=4, ensure_ascii=False))
     async with await open_file(LAST_SCRAPED_JSON, mode="w") as f:
             await f.write(json.dumps(lastScrapedEditable, indent=4, ensure_ascii=False))
-        
+
+# for automatic clearing 
+# today = datetime.now(timezone.utc).replace(
+#     hour=0,
+#     minute=0,
+#     second=0,
+#     microsecond=0
+# ).isoformat()
+
+# async def clearOldUnprocessed():
+#     async with await open_file(JSON_FILE_PATH, mode="r") as f:
+#         unprocessed = await f.read()
+#         unprocessedStringified = json.load(unprocessed)
+#         for unpro in unprocessedStringified:
+#             if unpro["scrapedAt"] <= today:

@@ -42,11 +42,14 @@ export const api = {
   //     }),
   //   }),
 
-  // deleteNote: (noteid) =>
-  //   apiRequest("/DelNote", {
-  //     method: "DELETE",
-  //     body: JSON.stringify({ id: noteid }),
-  //   }),
+  clearUnprocessed: () =>
+    apiRequest("/clearUnprocessed", {
+      method: "DELETE",
+    }),
+  startScrapping: () =>
+    apiRequest("/startScrapping", {
+      method: "put",
+    }),
 
   editUnprocessed: (article) =>
     apiRequest("/editUnprocessed", {
