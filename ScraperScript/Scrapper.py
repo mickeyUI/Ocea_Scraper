@@ -12,11 +12,7 @@ from langdetect import detect
 load_dotenv()
 JSON_FILE_PATH = "./unprocessed.json"
 LAST_SCRAPED_JSON = "./lastScraped.json"
-# after sraper finishes message will be sent to me
-# await client.send_message(
-#     "username",from anyio import open_file
-#     "Hello"
-# )
+
 API_ID_STR = os.getenv("TELEGRAM_API_ID")
 if API_ID_STR is None:
     raise EnvironmentError("Missing TELEGRAM_API_ID environment variable")
@@ -180,3 +176,12 @@ async def scraper():
 #         unprocessedStringified = json.load(unprocessed)
 #         for unpro in unprocessedStringified:
 #             if unpro["scrapedAt"] <= today:
+
+
+# notify me if at any stage encoutner an error
+async def report_tg(error: str):
+    await client.start()
+    await client.send_message(
+        "MICKEYAS_A",
+        error
+    )

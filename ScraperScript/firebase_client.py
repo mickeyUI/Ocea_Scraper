@@ -23,7 +23,6 @@ def getTodaysPosts():
     db.collection("posts")
     .where("postedAt", ">=", today)
     .stream()
-
     )
     articles = []
     for doc in docs:
@@ -31,6 +30,8 @@ def getTodaysPosts():
         article["id"] = doc.id
         articles.append(article)
     return articles
+
+
 def save_post(post_data: dict):
     doc_ref = db.collection("posts").document()
     post_data["postId"] = doc_ref.id

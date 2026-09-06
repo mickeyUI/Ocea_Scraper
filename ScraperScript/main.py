@@ -3,7 +3,7 @@ from pydantic import BaseModel
 from anyio import open_file
 import os
 import json
-from Scrapper import scraper
+from Scrapper import scraper, report_tg
 from Process import Process
 from firebase_client import getTodaysPosts
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,7 +37,10 @@ class LstOfUnprocessedData(BaseModel):
 # Start scrapping
 @app.put("/startScrapping")
 async def Start():
-    await scraper()
+    try:
+        await scraper()
+    except Exception as e:
+        print(f"trouble scrapping {str(e)}")
     return "sucess"
     # retrun someting when the scrapping ends
 
@@ -82,6 +85,8 @@ async def ProcessAndPost(data: LstOfUnprocessedData):
             await Process(prePost)
         except Exception as e:
             print(f"failed posting {str(e)}")
+            report_tg(f"""Crash Report:
+                      {str(e)}""")
     return "sucess"
 
 @app.get("/getProcessed")

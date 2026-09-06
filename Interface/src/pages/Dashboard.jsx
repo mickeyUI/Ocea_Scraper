@@ -13,6 +13,7 @@ import UnprocessedCard from "../components/UnprocessedCard";
 import QueueCard from "../components/QueueCard";
 import ProcessedCard from "../components/ProcessedCard";
 import OpenPanel from "../components/OpenPanel";
+import ProcessedPanel from "../components/ProcessedPanel";
 import { api } from "../services/api";
 
 export default function Dashboard() {
@@ -22,6 +23,7 @@ export default function Dashboard() {
 
   const [selectedArticle, setSelectedArticle] = useState(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [processedOpen, setProcessedOpen] = useState(false);
 
   const [isScraping, setIsScraping] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -116,12 +118,12 @@ export default function Dashboard() {
 
   const handleOpenProcessed = (article) => {
     setSelectedArticle(article);
-    setPanelOpen(true);
+    setProcessedOpen(true);
   };
 
   const handleClosePanel = () => {
     setPanelOpen(false);
-
+    setProcessedOpen(false);
     // Give the closing animation time to finish
     setTimeout(() => {
       setSelectedArticle(null);
@@ -392,6 +394,15 @@ export default function Dashboard() {
       <AnimatePresence>
         {panelOpen && selectedArticle && (
           <OpenPanel
+            article={selectedArticle}
+            onClose={handleClosePanel}
+            onSave={handleEdit}
+          />
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {processedOpen && selectedArticle && (
+          <ProcessedPanel
             article={selectedArticle}
             onClose={handleClosePanel}
             onSave={handleEdit}

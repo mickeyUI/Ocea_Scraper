@@ -11,7 +11,7 @@ import {
 import { toast } from "sonner";
 
 export default function OpenPanel({ article, onClose, onSave }) {
-  const [content, setContent] = useState(article.content);
+  const [content, setContent] = useState(article.content || "");
   const [img, setImg] = useState(article.image || "");
   const [language, setLanguage] = useState(article.language);
 
