@@ -38,4 +38,3 @@ def save_post(post_data: dict):
     if post_data["isBreaking"]:
         breaking_news_notification(post_data['summarizedText'], doc_ref.id)
     doc_ref.set(post_data)
-    print(f"✅ Saved post: {doc_ref.id}")

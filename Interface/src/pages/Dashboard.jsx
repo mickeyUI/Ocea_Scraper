@@ -141,7 +141,6 @@ export default function Dashboard() {
 
     try {
       setIsProcessing(true);
-      console.log("Processing:", queue);
       const res = await api.process(queue);
       setQueue([]);
     } catch (error) {

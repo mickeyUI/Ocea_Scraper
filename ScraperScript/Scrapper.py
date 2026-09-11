@@ -53,7 +53,7 @@ def clean_text(text: str, lang: str) -> str:
     text = text.replace("*", "")
 
     # Remove https links
-    text = re.sub(r"https?://\S+", "", text)
+    # text = re.sub(r"https?://\S+", "", text)
 
     # Normalize spaces
     text = re.sub(r"\s+", " ", text).strip()

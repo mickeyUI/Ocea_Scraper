@@ -80,14 +80,16 @@ async def ClearUnprocessed():
 
 @app.post("/process")
 async def ProcessAndPost(data: LstOfUnprocessedData):
+    lstOfProcessed = []
     for prePost in data.queued:
         try:
             await Process(prePost)
+            lstOfProcessed.append(prePost.id)
         except Exception as e:
             print(f"failed posting {str(e)}")
-            report_tg(f"""Crash Report:
+            await report_tg(f"""Crash Report:
                       {str(e)}""")
-    return "sucess"
+    return lstOfProcessed
 
 @app.get("/getProcessed")
 async def getProcessed():

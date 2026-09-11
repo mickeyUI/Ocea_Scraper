@@ -13,6 +13,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 #this is for the summurization
 import os
 from groq import Groq
+import random
 
 
 def summarization(txt: str) -> str:
@@ -71,7 +72,6 @@ supabase= create_client(url, key)
 
 def UploadToSupabase(filepath):
     file_name = os.path.basename(filepath)
-    print(file_name)
     with open(filepath, "rb") as f:
         response = (supabase.storage.from_("ETNewsImages").upload(file=f,path=f"IMG/{file_name}", file_options={"upsert": "True"}))
     PublicUrl = (supabase.storage.from_("ETNewsImages").get_public_url(f"IMG/{file_name}"))
@@ -80,13 +80,10 @@ def UploadToSupabase(filepath):
     return ""
 
 async def Process(prePost):
+
     supaUrl: str = ""
     if prePost.image:
-        supaUrl = UploadToSupabase(prePost.image) 
-
-        if os.path.exists(prePost.image):
-            os.remove(prePost.image)
-            print(f"🗑️ Deleted local file: {prePost.image}") 
+        supaUrl = UploadToSupabase(prePost.image)  
         
     if not prePost.content or prePost.content.strip() == "":
         print("⏭️ Skipped empty message")
@@ -101,6 +98,9 @@ async def Process(prePost):
     summrization_text = summarization(prePost.content)
     classifications= classify_post(text_en)
 
+    #random engagmanet
+    false_view = random.randint(20, 40)
+    false_read = random.randint(2,15)
     post_data = {
         "summarizedText": summrization_text,
         "headerImage": supaUrl,
@@ -114,8 +114,8 @@ async def Process(prePost):
         "channelSource": prePost.source,
         "postedAt": datetime.now(timezone.utc).isoformat(),
         "scrapedAt": prePost.scrapedAt,
-        "views": 0,
-        "read": 0,
+        "views": false_view,
+        "read": false_read,
         "published": True,
     }
     try:
@@ -124,6 +124,8 @@ async def Process(prePost):
             "StatusCheckOk",
             f"✅{summrization_text}  added successfully\n\n"
         )
+        if os.path.exists(prePost.image):
+                    os.remove(prePost.image)
     except Exception as e:
         print(
             "StatusCheckOk",
