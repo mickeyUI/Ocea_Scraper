@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
   X,
@@ -10,11 +10,34 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-export default function OpenPanel({ article, onClose, onSave }) {
-  const [content, setContent] = useState(article.originalText || "");
-  const [img, setImg] = useState(article.headerImage || "");
-  const [language, setLanguage] = useState(article.originalLanguage);
-  const [category, setCateogry] = useState(article.category);
+const CATEGORIES = [
+  "Politics",
+  "Business",
+  "Sports",
+  "Healthcare",
+  "Entertainment",
+  "International",
+  "Neutral",
+  "Technology",
+  "Religion",
+  "Geopolitics",
+  "Military",
+  "Regional",
+  "Jobs",
+  "Collage",
+  "Lifestyle",
+];
+
+export default function ProcessedPanel({ article, onClose, onSave, viewLanguage = "Amh" }) {
+  const [contentLanguage, setContentLanguage] = useState(viewLanguage);
+  const [img] = useState(article.headerImage || "");
+  const [language] = useState(article.originalLanguage || "");
+  const [category, setCategory] = useState(article.category || "Neutral");
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    setContentLanguage(viewLanguage);
+  }, [viewLanguage, article?.id]);
 
   const formatDate = (date) => {
     if (!date) return "Unknown time";
@@ -32,20 +55,31 @@ export default function OpenPanel({ article, onClose, onSave }) {
     }
   };
 
-  const saveEdit = (id) => {
-    // if (!content) {
-    //   toast.error("article content shouldn't be empty");
-    //   return;
-    // }
-    // onSave({
-    //   id: id,
-    //   content: content,
-    //   language: language,
-    //   image: img,
-    //   source: article.source,
-    //   scrapedAt: article.scrapedAt,
-    //   postedAt: article.postedAt,
-    // });
+  const getTextForLanguage = (lang) => {
+    if (lang === "En") return article?.textEn || article?.originalText || article?.textAm || "";
+    return article?.textAm || article?.originalText || article?.textEn || "";
+  };
+
+  const content = getTextForLanguage(contentLanguage);
+
+  const saveEdit = async () => {
+    if (!category) {
+      toast.error("Please select a category");
+      return;
+    }
+    try {
+      setIsSaving(true);
+      await onSave({
+        id: article.id,
+        category,
+      });
+      toast.success("Category updated");
+      onClose();
+    } catch (e) {
+      toast.error(e?.message || "Failed to update category");
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   if (!article) return null;
@@ -76,7 +110,7 @@ export default function OpenPanel({ article, onClose, onSave }) {
             <h2 className="text-sm font-semibold text-zinc-100">Article</h2>
 
             <p className="mt-0.5 text-xs text-zinc-500">
-              View and edit article details
+              View article details and update category
             </p>
           </div>
 
@@ -121,6 +155,11 @@ export default function OpenPanel({ article, onClose, onSave }) {
                   {category}
                 </span>
               )}
+              {language && (
+                <span className="rounded-md bg-zinc-800 px-2 py-1 text-zinc-400">
+                  Original: {language}
+                </span>
+              )}
             </div>
 
             <div>
@@ -131,37 +170,71 @@ export default function OpenPanel({ article, onClose, onSave }) {
               <input
                 type="text"
                 defaultValue={article.summarizedText || ""}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-zinc-600"
+                readOnly
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-600"
                 placeholder="Article title"
               />
             </div>
 
-            <div style={{ padding: "20px" }}>
-              <label htmlFor="fruit-select">Category: </label>
-              <select
-                className="border"
-                id="fruit-select"
-                value={category}
-                onChange={() => {}}
-              >
-                {["neutral", "finance", "other"].map((cat) => (
-                  <option className="bg-black" value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-2 block text-xs font-medium text-zinc-400">
+                  Category
+                </label>
+                <select
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-sm text-zinc-100 outline-none transition focus:border-zinc-600"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                >
+                  {CATEGORIES.map((cat) => (
+                    <option key={cat} className="bg-zinc-900" value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-2 block text-xs font-medium text-zinc-400">
+                  Content Language
+                </label>
+                <div className="flex rounded-lg border border-zinc-800 bg-zinc-900 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setContentLanguage("Amh")}
+                    className={`flex-1 rounded-md px-3 py-2 text-xs font-medium transition ${
+                      contentLanguage === "Amh"
+                        ? "bg-white text-black"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Amharic
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setContentLanguage("En")}
+                    className={`flex-1 rounded-md px-3 py-2 text-xs font-medium transition ${
+                      contentLanguage === "En"
+                        ? "bg-white text-black"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    English
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div>
               <label className="mb-2 block text-xs font-medium text-zinc-400">
-                Content
+                Content ({contentLanguage === "En" ? "English" : "Amharic"})
               </label>
 
               <textarea
                 value={content || ""}
-                onChange={(e) => setContent(e.target.value)}
+                readOnly
                 rows={18}
-                className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-3 text-sm leading-6 text-zinc-300 outline-none transition placeholder:text-zinc-600 focus:border-zinc-600"
+                className="w-full resize-none rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-3 text-sm leading-6 text-zinc-300 outline-none transition placeholder:text-zinc-600"
                 placeholder="Article content"
               />
             </div>
@@ -195,11 +268,12 @@ export default function OpenPanel({ article, onClose, onSave }) {
           </button>
 
           <button
-            onClick={() => saveEdit(article.id)}
-            className="flex items-center gap-2 rounded-md bg-white px-4 py-2 text-xs font-medium text-black transition hover:bg-zinc-200 active:scale-[0.98]"
+            onClick={saveEdit}
+            disabled={isSaving}
+            className="flex items-center gap-2 rounded-md bg-white px-4 py-2 text-xs font-medium text-black transition hover:bg-zinc-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Save size={14} />
-            Save Changes
+            {isSaving ? "Saving..." : "Save Category"}
           </button>
         </div>
       </motion.aside>

@@ -14,8 +14,25 @@ export async function apiRequest(endpoint, options = {}) {
   };
 
   const response = await fetch(`${BASE_URL}${endpoint}`, config);
+  const text = await response.text();
+  let data = null;
 
-  return response.json();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+
+  if (!response.ok) {
+    const message =
+      (data && typeof data === "object" && (data.detail || data.message)) ||
+      `Request failed (${response.status})`;
+    throw new Error(message);
+  }
+
+  return data;
 }
 
 export const api = {
@@ -30,25 +47,13 @@ export const api = {
       method: "GET",
     }),
 
-  // addNote: (note) =>
-  //   apiRequest("/AddNote", {
-  //     method: "POST",
-  //     body: JSON.stringify({
-  //       title: note.title,
-  //       content: note.content,
-  //       tags: note.tags,
-  //       source_url: note.source_url || "",
-  //       group: note.group,
-  //     }),
-  //   }),
-
   clearUnprocessed: () =>
     apiRequest("/clearUnprocessed", {
       method: "DELETE",
     }),
   startScrapping: () =>
     apiRequest("/startScrapping", {
-      method: "put",
+      method: "PUT",
     }),
 
   editUnprocessed: (article) =>
@@ -65,11 +70,6 @@ export const api = {
       }),
     }),
 
-  // getChats: () =>
-  //   apiRequest("/Chats", {
-  //     method: "GET",
-  //   }),
-
   process: (queue) =>
     apiRequest("/process", {
       method: "POST",
@@ -78,58 +78,9 @@ export const api = {
       }),
     }),
 
-  // addChat: (title) =>
-  //   apiRequest("/AddChat", {
-  //     method: "POST",
-  //     body: JSON.stringify({
-  //       title,
-  //       name: title,
-  //     }),
-  //   }),
-
-  // deleteChat: (chatid) =>
-  //   apiRequest("/DelChat", {
-  //     method: "DELETE",
-  //     body: JSON.stringify({ id: chatid }),
-  //   }),
-
-  // addMessage: (chatId, question, role) =>
-  //   apiRequest("/AddMessage", {
-  //     method: "POST",
-  //     body: JSON.stringify({
-  //       conversation_id: chatId,
-  //       content: question,
-  //       role,
-  //     }),
-  //   }),
-
-  // groupNotes: () =>
-  //   apiRequest("/Group", {
-  //     method: "PUT",
-  //   }),
-
-  // ungroupNotes: (folder) =>
-  //   apiRequest("/UnGroup", {
-  //     method: "PUT",
-  //     body: JSON.stringify({
-  //       group: folder,
-  //     }),
-  //   }),
-
-  // customGroup: (notes, collectionName) =>
-  //   apiRequest("/CustomGroup", {
-  //     method: "PUT",
-  //     body: JSON.stringify({
-  //       notes: notes,
-  //       groupName: collectionName,
-  //     }),
-  //   }),
-
-  // pgSearch: (Question) =>
-  //   apiRequest("/search", {
-  //     method: "POST",
-  //     body: JSON.stringify({
-  //       question: Question,
-  //     }),
-  //   }),
+  updateProcessedCategory: (postId, category) =>
+    apiRequest(`/updateProcessedCategory/${encodeURIComponent(postId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ category }),
+    }),
 };

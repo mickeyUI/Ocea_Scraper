@@ -24,6 +24,7 @@ export default function Dashboard() {
   const [selectedArticle, setSelectedArticle] = useState(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [processedOpen, setProcessedOpen] = useState(false);
+  const [processedViewLang, setProcessedViewLang] = useState("Amh");
 
   const [isScraping, setIsScraping] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -36,10 +37,16 @@ export default function Dashboard() {
    */
   useEffect(() => {
     const loadDashboard = async () => {
-      const fetchedUprocessed = await api.getUnprocessed();
-      setUnprocessed(fetchedUprocessed);
-      const fetchedProcessed = await api.getProcessed();
-      setProcessed(fetchedProcessed);
+      try {
+        const [fetchedUprocessed, fetchedProcessed] = await Promise.all([
+          api.getUnprocessed(),
+          api.getProcessed(),
+        ]);
+        setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
+        setProcessed(Array.isArray(fetchedProcessed) ? fetchedProcessed : []);
+      } catch (error) {
+        console.error("Failed to load dashboard:", error);
+      }
     };
     loadDashboard();
   }, []);
@@ -50,9 +57,9 @@ export default function Dashboard() {
     try {
       setIsScraping(true);
       console.log("Starting scraper...");
-      const res = await api.startScrapping();
+      await api.startScrapping();
       const fetchedUprocessed = await api.getUnprocessed();
-      setUnprocessed(fetchedUprocessed);
+      setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
       // TODO:
       // Refresh unprocessed articles after scraping.
     } catch (error) {
@@ -73,7 +80,7 @@ export default function Dashboard() {
 
     try {
       setIsClearing(true);
-      const res = await api.clearUnprocessed();
+      await api.clearUnprocessed();
       setUnprocessed([]);
     } catch (error) {
       console.error("Failed to clear list:", error);
@@ -90,9 +97,7 @@ export default function Dashboard() {
 
   const handleQueuing = (article) => {
     // Remove from unprocessed
-    setUnprocessed((current) =>
-      current.filter((item) => item.id !== article.id),
-    );
+    setUnprocessed((current) => current.filter((item) => item.id !== article.id));
 
     // Add to queue
     setQueue((current) => [...current, article]);
@@ -108,12 +113,29 @@ export default function Dashboard() {
   const handleEdit = async (article) => {
     try {
       console.log(article);
-      const res = await api.editUnprocessed(article);
+      await api.editUnprocessed(article);
       const fetchedUprocessed = await api.getUnprocessed();
-      setUnprocessed(fetchedUprocessed);
+      setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
     } catch (e) {
       console.log("couldn't edit", e.message);
     }
+  };
+
+  const handleSaveProcessedCategory = async ({ id, category }) => {
+    const res = await api.updateProcessedCategory(id, category);
+    const nextCategory = res?.category || category;
+
+    setProcessed((current) =>
+      current.map((item) =>
+        String(item.id) === String(id) ? { ...item, category: nextCategory } : item,
+      ),
+    );
+
+    setSelectedArticle((current) =>
+      current && String(current.id) === String(id)
+        ? { ...current, category: nextCategory }
+        : current,
+    );
   };
 
   const handleOpenProcessed = (article) => {
@@ -141,8 +163,26 @@ export default function Dashboard() {
 
     try {
       setIsProcessing(true);
-      const res = await api.process(queue);
-      setQueue([]);
+      const result = await api.process(queue);
+      const processedKeys = new Set(
+        (result?.processedItems || []).map(
+          (item) => `${String(item.id)}\u0000${String(item.source || "")}`,
+        ),
+      );
+      setQueue((current) =>
+        current.filter(
+          (article) =>
+            !processedKeys.has(
+              `${String(article.id)}\u0000${String(article.source || "")}`,
+            ),
+        ),
+      );
+      const [fetchedUprocessed, fetchedProcessed] = await Promise.all([
+        api.getUnprocessed(),
+        api.getProcessed(),
+      ]);
+      setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
+      setProcessed(Array.isArray(fetchedProcessed) ? fetchedProcessed : []);
     } catch (error) {
       console.error("Processing failed:", error);
     } finally {
@@ -294,9 +334,7 @@ export default function Dashboard() {
                 disabled={queue.length === 0 || isProcessing}
                 className="flex items-center gap-2 rounded-md bg-white px-3 py-1.5 text-xs font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {isProcessing && (
-                  <RefreshCw size={13} className="animate-spin" />
-                )}
+                {isProcessing && <RefreshCw size={13} className="animate-spin" />}
 
                 {isProcessing ? "Processing..." : "Process All"}
               </button>
@@ -335,10 +373,7 @@ export default function Dashboard() {
               </AnimatePresence>
 
               {queue.length === 0 && (
-                <EmptyState
-                  icon={<ListTodo size={22} />}
-                  text="Queue is empty"
-                />
+                <EmptyState icon={<ListTodo size={22} />} text="Queue is empty" />
               )}
             </div>
           </DashboardSection>
@@ -349,6 +384,30 @@ export default function Dashboard() {
             title="Processed"
             count={processed.length}
             description="Articles retrieved from Firebase."
+            action={
+              <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 p-1">
+                <button
+                  onClick={() => setProcessedViewLang("Amh")}
+                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                    processedViewLang === "Amh"
+                      ? "bg-white text-black"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Amharic
+                </button>
+                <button
+                  onClick={() => setProcessedViewLang("En")}
+                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                    processedViewLang === "En"
+                      ? "bg-white text-black"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  English
+                </button>
+              </div>
+            }
           >
             <div className="space-y-3">
               <AnimatePresence mode="popLayout">
@@ -371,6 +430,7 @@ export default function Dashboard() {
                   >
                     <ProcessedCard
                       article={article}
+                      viewLanguage={processedViewLang}
                       onOpen={() => handleOpenProcessed(article)}
                     />
                   </motion.div>
@@ -404,7 +464,8 @@ export default function Dashboard() {
           <ProcessedPanel
             article={selectedArticle}
             onClose={handleClosePanel}
-            onSave={handleEdit}
+            onSave={handleSaveProcessedCategory}
+            viewLanguage={processedViewLang}
           />
         )}
       </AnimatePresence>
@@ -441,19 +502,14 @@ function DashboardSection({ title, count, description, action, children }) {
 
       {/* Cards */}
 
-      <div className="max-h-[calc(100vh-250px)] overflow-y-auto p-3">
-        {children}
-      </div>
+      <div className="max-h-[calc(100vh-250px)] overflow-y-auto p-3">{children}</div>
     </section>
   );
 }
 
 function StatCard({ icon, label, value }) {
   return (
-    <motion.div
-      whileHover={{ y: -2 }}
-      className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
-    >
+    <motion.div whileHover={{ y: -2 }} className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
       <div className="flex items-center gap-3">
         <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-800 text-zinc-400">
           {icon}

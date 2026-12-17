@@ -1,7 +1,7 @@
 import { motion } from "framer-motion";
 import { ExternalLink, Clock, Radio, CheckCircle2 } from "lucide-react";
 
-export default function ProcessedCard({ article, onOpen }) {
+export default function ProcessedCard({ article, onOpen, viewLanguage = "Amh" }) {
   const formatDate = (date) => {
     if (!date) return "Unknown time";
 
@@ -17,6 +17,16 @@ export default function ProcessedCard({ article, onOpen }) {
     }
   };
 
+  const displayText =
+    (viewLanguage === "En" ? article?.textEn : article?.textAm) ||
+    article?.textAm ||
+    article?.textEn ||
+    article?.originalText ||
+    article?.summarizedText ||
+    "Untitled article";
+
+  const title = article?.summarizedText || displayText;
+
   return (
     <motion.article
       layout
@@ -29,7 +39,7 @@ export default function ProcessedCard({ article, onOpen }) {
         <div className="relative h-32 w-full overflow-hidden bg-zinc-800">
           <img
             src={article.headerImage}
-            alt={article.summarizedText || "Processed article"}
+            alt={title || "Processed article"}
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           />
 
@@ -45,7 +55,7 @@ export default function ProcessedCard({ article, onOpen }) {
       <div className="p-3.5">
         {/* Status if there is no image */}
 
-        {!article?.image && (
+        {!article?.headerImage && (
           <div className="mb-2 flex items-center gap-1.5 text-[10px] text-emerald-400">
             <CheckCircle2 size={12} />
             Processed
@@ -55,8 +65,12 @@ export default function ProcessedCard({ article, onOpen }) {
         {/* Title */}
 
         <h3 className="line-clamp-2 text-sm font-medium leading-5 text-zinc-100">
-          {article?.summarizedText || "Untitled article"}
+          {title}
         </h3>
+
+        <p className="mt-2 line-clamp-3 text-[11px] leading-5 text-zinc-400">
+          {displayText}
+        </p>
 
         {/* Metadata */}
 
@@ -64,13 +78,17 @@ export default function ProcessedCard({ article, onOpen }) {
           <span className="flex min-w-0 items-center gap-1.5">
             <Radio size={11} />
             <span className="truncate">
-              {article?.source || "Unknown source"}
+              {article?.channelSource || article?.source || "Unknown source"}
             </span>
           </span>
 
           <span className="flex items-center gap-1.5">
             <Clock size={11} />
             {formatDate(article?.postedAt)}
+          </span>
+
+          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+            {viewLanguage === "En" ? "EN" : "AM"}
           </span>
         </div>
 
