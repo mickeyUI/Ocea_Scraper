@@ -1,7 +1,11 @@
 from firebase_client import save_post
-from translator import translate_to_english, translate_to_amharic, classify_post
+from translator import (
+    translate_to_english,
+    translate_to_amharic,
+    classify_post,
+    generate_text,
+)
 
-import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -10,24 +14,8 @@ from supabase import create_client
 import os
 import random
 
-# this is for the summurization
-from google import genai
-
-
-_gemini_client = None
 _supabase_client = None
-MODEL_ID = "gemini-4-hydrogen"
 logger = logging.getLogger(__name__)
-
-
-def get_gemini_client():
-    global _gemini_client
-    if _gemini_client is None:
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            raise EnvironmentError("Missing GEMINI_API_KEY environment variable")
-        _gemini_client = genai.Client(api_key=api_key)
-    return _gemini_client
 
 
 def get_supabase_client():
@@ -56,13 +44,7 @@ def summarization(txt: str) -> str:
     headline = ""
     try:
         for attempt in range(3):
-            interaction = get_gemini_client().interactions.create(
-                model=MODEL_ID,
-                system_instruction=system_instruction,
-                input=prompt,
-                generation_config={"thinking_level": "medium"},
-            )
-            headline = (getattr(interaction, "output_text", "") or "").strip().replace('"', "")
+            headline = generate_text(system_instruction, prompt).replace('"', "")
             word_count = len(headline.split())
 
             if 0 < word_count <= 10:
@@ -105,10 +87,10 @@ def UploadToSupabase(filepath):
         return ""
 
 
-async def timed_stage(stage: str, article_id, func, *args):
+def timed_stage(stage: str, article_id, func, *args):
     started = time.perf_counter()
     try:
-        result = await asyncio.to_thread(func, *args)
+        result = func(*args)
         logger.info(
             "article=%s stage=%s duration=%.3fs status=ok",
             article_id,
@@ -126,7 +108,7 @@ async def timed_stage(stage: str, article_id, func, *args):
         raise
 
 
-async def Process(prePost):
+def Process(prePost):
     article_id = getattr(prePost, "id", "unknown")
     source = getattr(prePost, "source", "")
     started = time.perf_counter()
@@ -141,39 +123,36 @@ async def Process(prePost):
         supaUrl = ""
         image_path = getattr(prePost, "image", None)
         if image_path:
-            supaUrl = await timed_stage(
+            supaUrl = timed_stage(
                 "image_upload", article_id, UploadToSupabase, image_path
             )
 
         language = (getattr(prePost, "language", "") or "").strip()
-        summary_task = timed_stage("summarization", article_id, summarization, content)
-
         if language == "Amh":
             text_am = content
-            text_en_task = timed_stage(
+            text_en = timed_stage(
                 "translate_to_english", article_id, translate_to_english, content
             )
-            text_en, summrization_text = await asyncio.gather(
-                text_en_task, summary_task
+            summrization_text = timed_stage(
+                "summarization", article_id, summarization, content
             )
-            text_am_task = None
         elif language == "En":
             text_en = content
-            text_am_task = timed_stage(
+            text_am = timed_stage(
                 "translate_to_amharic", article_id, translate_to_amharic, content
             )
-            text_am, summrization_text = await asyncio.gather(
-                text_am_task, summary_task
+            summrization_text = timed_stage(
+                "summarization", article_id, summarization, content
             )
         else:
-            text_en_task = timed_stage(
+            text_en = timed_stage(
                 "translate_to_english", article_id, translate_to_english, content
             )
-            text_am_task = timed_stage(
+            text_am = timed_stage(
                 "translate_to_amharic", article_id, translate_to_amharic, content
             )
-            text_en, text_am, summrization_text = await asyncio.gather(
-                text_en_task, text_am_task, summary_task
+            summrization_text = timed_stage(
+                "summarization", article_id, summarization, content
             )
             if text_en == content and text_am != content:
                 language = "En"
@@ -182,7 +161,7 @@ async def Process(prePost):
             else:
                 language = "Amh"
 
-        classifications = await timed_stage(
+        classifications = timed_stage(
             "classification",
             article_id,
             classify_post,
@@ -211,7 +190,7 @@ async def Process(prePost):
             "published": True,
         }
 
-        await timed_stage("firebase_save", article_id, save_post, post_data)
+        timed_stage("firebase_save", article_id, save_post, post_data)
         logger.info(
             "article=%s source=%s processing_complete duration=%.3fs",
             article_id,
@@ -220,7 +199,7 @@ async def Process(prePost):
         )
 
         if image_path and os.path.exists(image_path):
-            await asyncio.to_thread(os.remove, image_path)
+            os.remove(image_path)
         return True
     except Exception:
         logger.exception(

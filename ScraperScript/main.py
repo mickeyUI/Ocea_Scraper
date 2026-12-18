@@ -166,12 +166,12 @@ async def ProcessAndPost(data: LstOfUnprocessedData):
     processed_items = []
     failures = []
     current_data = await _read_json_list(JSON_FILE_PATH)
-    semaphore = asyncio.Semaphore(3)
+    semaphore = asyncio.Semaphore(1)
 
     async def process_one(prePost):
         async with semaphore:
             try:
-                success = await Process(prePost)
+                success = await asyncio.to_thread(Process, prePost)
                 return prePost, bool(success)
             except Exception as exc:
                 logger.exception(
@@ -184,7 +184,7 @@ async def ProcessAndPost(data: LstOfUnprocessedData):
     logger.info(
         "process_request start queued=%s concurrency=%s",
         len(data.queued),
-        3,
+        1,
     )
     results = await asyncio.gather(
         *(process_one(prePost) for prePost in data.queued)

@@ -1,6 +1,8 @@
 from google import genai
 import os
 import json
+import time
+import re
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -19,18 +21,61 @@ def get_client():
     return _client
 
 
+def reset_client():
+    global _client
+    _client = None
+
+
 def _safe_text(value):
     return value.strip() if isinstance(value, str) else ""
 
 
 def _generate_text(system_instruction: str, user_text: str) -> str:
-    interaction = get_client().interactions.create(
-        model=MODEL_ID,
-        system_instruction=system_instruction,
-        input=user_text,
-        generation_config={"thinking_level": "medium"},
-    )
-    return _safe_text(getattr(interaction, "output_text", None))
+    max_attempts = 5
+    last_error = None
+
+    for attempt in range(max_attempts):
+        try:
+            interaction = get_client().interactions.create(
+                model=MODEL_ID,
+                system_instruction=system_instruction,
+                input=user_text,
+                generation_config={"thinking_level": "medium"},
+            )
+            return _safe_text(getattr(interaction, "output_text", None))
+        except Exception as exc:
+            last_error = exc
+            message = str(exc).lower()
+            status_code = getattr(exc, "status_code", None)
+            response = getattr(exc, "response", None)
+            if status_code is None and response is not None:
+                status_code = getattr(response, "status_code", None)
+
+            retryable = (
+                status_code in (429, 503)
+                or re.search(r"\b(429|503)\b", message)
+                or "too many requests" in message
+                or "resource exhausted" in message
+                or "client has been closed" in message
+            )
+            if not retryable or attempt == max_attempts - 1:
+                raise
+
+            if "client has been closed" in message:
+                reset_client()
+            delay = min(30, (2 ** attempt) + (attempt * 0.25))
+            print(
+                f"Gemini request retryable failure "
+                f"(attempt {attempt + 1}/{max_attempts}, status={status_code or 'unknown'}); "
+                f"retrying in {delay:.2f}s"
+            )
+            time.sleep(delay)
+
+    raise last_error
+
+
+def generate_text(system_instruction: str, user_text: str) -> str:
+    return _generate_text(system_instruction, user_text)
 
 
 def detect_language(text: str) -> str:
