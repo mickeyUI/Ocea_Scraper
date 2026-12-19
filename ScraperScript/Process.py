@@ -2,8 +2,10 @@ from firebase_client import save_post
 from translator import (
     translate_to_english,
     translate_to_amharic,
+)
+from groq_client import (
     classify_post,
-    generate_text,
+    summarization,
 )
 
 import logging
@@ -27,40 +29,6 @@ def get_supabase_client():
             raise EnvironmentError("Missing SUPABASE_URL or SUPABASE_KEY environment variable")
         _supabase_client = create_client(url, key)
     return _supabase_client
-
-
-def summarization(txt: str) -> str:
-    text = (txt or "").strip()
-    if not text:
-        return ""
-
-    system_instruction = (
-        "You are an ultra-concise news editor. Your ONLY job is to write a punchy headline "
-        "based on the text. Your output must be an absolute maximum of 10 words. "
-        "Fewer words (5-8 words) is preferred. Do not use punctuation, quotes, or pre-text."
-    )
-    prompt = f'Text to summarize:\n"""\n{text}\n"""'
-
-    headline = ""
-    try:
-        for attempt in range(3):
-            headline = generate_text(system_instruction, prompt).replace('"', "")
-            word_count = len(headline.split())
-
-            if 0 < word_count <= 10:
-                return headline
-
-            print(f"Attempt {attempt + 1} failed. LLM generated {word_count} words: '{headline}'")
-            prompt = (
-                f'Text to summarize:\n"""\n{text}\n"""\n\n'
-                f'Previous headline (too long): "{headline}"\n'
-                "Rewrite it to be 8 words or less strictly. Return only the headline."
-            )
-    except Exception as e:
-        print(f"summarization error: {e}")
-        return " ".join(text.split()[:10])
-
-    return " ".join(headline.split()[:10]) if headline else " ".join(text.split()[:10])
 
 
 def UploadToSupabase(filepath):

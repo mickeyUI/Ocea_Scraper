@@ -1,6 +1,7 @@
 telethon
 firebase-admin
 google-genai>=3.8.0
+groq>=1.7.0
 python-dotenv
 langdetect
 supabase

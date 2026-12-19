@@ -86,6 +86,11 @@ async def _write_json_list(path: str, data: list):
         await f.write(json.dumps(data, indent=4, ensure_ascii=False))
 
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
 # Start scrapping
 @app.put("/startScrapping")
 async def Start():

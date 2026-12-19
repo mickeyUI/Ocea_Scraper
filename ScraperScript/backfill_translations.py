@@ -9,6 +9,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from google.api_core.exceptions import DeadlineExceeded
 import firebase_admin
 from firebase_admin import credentials, firestore
@@ -128,7 +129,12 @@ def get_genai_client() -> genai.Client:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise EnvironmentError("Missing GEMINI_API_KEY environment variable")
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            retry_options=types.HttpRetryOptions(attempts=1)
+        ),
+    )
 
 
 def init_firestore():
