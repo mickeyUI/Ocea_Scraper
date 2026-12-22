@@ -46,6 +46,10 @@ export const api = {
     apiRequest("/getProcessed", {
       method: "GET",
     }),
+  getAutoStatus: () =>
+    apiRequest("/auto/status", {
+      method: "GET",
+    }),
 
   clearUnprocessed: () =>
     apiRequest("/clearUnprocessed", {
@@ -76,6 +80,12 @@ export const api = {
       body: JSON.stringify({
         queued: queue,
       }),
+    }),
+
+  setQueueDecision: ({ id, source, decision }) =>
+    apiRequest("/queue/decision", {
+      method: "PUT",
+      body: JSON.stringify({ id, source, decision }),
     }),
 
   updateProcessedCategory: (postId, category) =>

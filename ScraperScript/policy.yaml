@@ -1,0 +1,60 @@
+version: 1
+
+# review = analyze + edit + tag items, but do not auto-publish or auto-drop
+# auto   = auto-publish items marked publish and move drop items to dropped.json
+mode: review
+
+prefilters:
+  min_chars: 60
+  max_chars: 8000
+  drop_if_only_links: true
+  drop_if_only_emoji: true
+  duplicate_window_hours: 48
+  drop_patterns:
+    - "follow us"
+    - "join our channel"
+    - "join channel"
+    - "subscribe"
+    - "read more"
+    - "advertisement"
+    - "sponsored"
+    - "click here"
+
+blocked_content_types:
+  - advertisement
+  - promotion
+  - channel_notice
+  - greeting
+  - link_only
+
+# Always routed to manual review even if the score is high.
+always_review_content_types:
+  - job_listing
+  - market_price
+
+thresholds:
+  auto_publish:
+    min_newsworthiness: 70
+    min_confidence: 0.75
+    require_is_news: true
+  review:
+    min_newsworthiness: 45
+  drop_below_newsworthiness: 45
+
+review_rules:
+  # Sensitive topics and breaking news are NOT a review trigger: they come from formal news sources.
+  sensitive: false
+  requires_review_flag: true
+  facts_changed: true
+  incomplete_text: true
+
+fallback:
+  on_gemini_error: review
+
+limits:
+  max_items_per_cycle: 10
+  max_auto_publishes_per_cycle: 5
+  retry_failed_process_after_seconds: 300
+
+worker:
+  interval_seconds: 600

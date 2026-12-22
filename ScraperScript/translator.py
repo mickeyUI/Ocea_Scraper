@@ -9,11 +9,11 @@ import threading
 import time
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 logger = logging.getLogger(__name__)
 
-MODEL_ID = "gemini-helium"
+MODEL_ID = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
 MAX_ATTEMPTS = 2
 REQUEST_TIMEOUT_MS = 30_000
 DEFAULT_COOLDOWN_SECONDS = 60.0
@@ -304,3 +304,8 @@ def translate_to_amharic(english_text: str) -> str:
         ),
         text,
     )
+
+
+def generate_text(system_instruction: str, user_text: str) -> str:
+    """Public wrapper around the shared Gemini client/key-rotation helper."""
+    return _generate_text(system_instruction, user_text)

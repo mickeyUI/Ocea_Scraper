@@ -36,9 +36,130 @@ TARGET_CHANNELS = [
 client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
 
 
+# Minimum characters before inserting a paragraph break at the next sentence end.
+PARAGRAPH_MIN_CHARS = 200
+
+# Addis Standard links (e.g. https://addisstandard.com/?p=62276).
+ADDIS_STANDARD_LINK_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?addisstandard\.com/\S*",
+    flags=re.IGNORECASE,
+)
+
+# Heuristics for detecting a title already present in the scraped post.
+TITLE_MIN_CHARS = 10
+TITLE_MAX_CHARS = 100
+LABEL_PREFIX_RE = re.compile(
+    r"^\s*(?:analysis|daily brief)\s*:\s*",
+    flags=re.IGNORECASE,
+)
+SENTENCE_END_RE = re.compile(r"።|[.!?](?=\s|$)")
+
+
+def _clean_title(value: str) -> str:
+    value = re.sub(r"read more.*", "", value or "", flags=re.IGNORECASE | re.DOTALL)
+    value = ADDIS_STANDARD_LINK_RE.sub(" ", value)
+    value = re.sub(r"\*+", "", value)
+    value = re.sub(r"@\w+", "", value)
+    value = re.sub(r"#(?=\w+)", "", value)
+    value = re.sub(r"\s+", " ", value).strip()
+    return value.rstrip(" .።").strip()
+
+
+def _first_sentence(text: str, min_chars: int = TITLE_MIN_CHARS) -> tuple[str, str]:
+    for match in SENTENCE_END_RE.finditer(text):
+        sentence = text[:match.end()].strip()
+        if len(sentence) < min_chars:
+            continue
+        remainder = text[match.end():].strip()
+        return sentence, remainder
+    return "", ""
+
+
+def extract_title(text: str) -> str:
+    """Return an explicit title already present in the raw post, or ''."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+
+    # "Analysis: ..." / "Daily Brief: ..." -> rest of the first line is the title.
+    label_match = LABEL_PREFIX_RE.match(raw)
+    if label_match:
+        rest = raw[label_match.end():].strip()
+        if not rest:
+            return ""
+
+        if "\n" in rest or "\r" in rest:
+            first_line = rest.splitlines()[0].strip()
+            if first_line:
+                return _clean_title(first_line)
+
+        sentence, remainder = _first_sentence(rest, min_chars=1)
+        if sentence and remainder:
+            return _clean_title(sentence)
+        return _clean_title(rest)
+
+    # A short first line followed by more content is likely a heading.
+    lines = raw.splitlines()
+    first_line = lines[0].strip() if lines else ""
+    after_first_line = "\n".join(lines[1:]).strip()
+    if (
+        first_line
+        and after_first_line
+        and TITLE_MIN_CHARS <= len(first_line) <= TITLE_MAX_CHARS
+    ):
+        return _clean_title(first_line)
+
+    # A short first sentence followed by more content is likely a heading.
+    sentence, remainder = _first_sentence(raw)
+    if sentence and remainder and len(sentence) <= TITLE_MAX_CHARS:
+        return _clean_title(sentence)
+
+    return ""
+
+
+def _insert_paragraph_breaks(
+    text: str, sentence_end_pattern: str, min_chars: int
+) -> str:
+    """Break at the first sentence end once a paragraph reaches min_chars."""
+    if min_chars <= 0:
+        return text
+
+    pieces: list[str] = []
+    segment_start = 0
+    scan_pos = 0
+    chars_since_break = 0
+
+    for match in re.finditer(sentence_end_pattern, text):
+        chars_since_break += match.end() - scan_pos
+        scan_pos = match.end()
+
+        if chars_since_break < min_chars:
+            continue
+
+        # Skip whitespace after the sentence end so the next line starts clean.
+        whitespace = re.match(r"\s*", text[match.end():])
+        after_ws = match.end() + (whitespace.end() if whitespace else 0)
+
+        # Do not add a trailing break when there is no more text.
+        if after_ws >= len(text):
+            break
+
+        pieces.append(text[segment_start:match.end()])
+        pieces.append("\n\n")
+        segment_start = after_ws
+        scan_pos = after_ws
+        chars_since_break = 0
+
+    pieces.append(text[segment_start:])
+    return "".join(pieces)
+
+
 def clean_text(text: str, lang: str) -> str:
     text = (text or "").strip()
     text = re.sub(r"read more.*", "", text, flags=re.IGNORECASE | re.DOTALL)
+
+    # Remove Addis Standard links (path/query varies after .com/).
+    text = ADDIS_STANDARD_LINK_RE.sub(" ", text)
 
     # Remove 3 or more consecutive stars
     text = re.sub(r"\*{3,}", " ", text)
@@ -52,30 +173,25 @@ def clean_text(text: str, lang: str) -> str:
     # Normalize spaces
     text = re.sub(r"\s+", " ", text).strip()
 
+    # Strip "Analysis:" / "Daily Brief:" only at the start of the post.
+    # extract_title() already used the original line to build the title.
+    text = LABEL_PREFIX_RE.sub("", text, count=1)
+
     if lang == "En":
         # Remove hashtag symbol only (#word -> word)
         text = re.sub(r"#(?=\w+)", "", text)
-        count = 0
 
-        def replace_dot(match):
-            nonlocal count
-            count += 1
-            return ".\n\n" if count % 2 == 0 else "."
-
-        # Only format sentence-ending dots to avoid breaking URLs/decimals.
-        text = re.sub(r"\.(?=\s|$)", replace_dot, text)
+        # Break at the first full stop after the character threshold.
+        text = _insert_paragraph_breaks(
+            text, r"\.(?=\s|$)", PARAGRAPH_MIN_CHARS
+        )
 
     elif lang == "Amh":
         # Remove hashtags completely (#word -> "")
         text = re.sub(r"#\w+", "", text)
-        count = 0
 
-        def replace_eth(match):
-            nonlocal count
-            count += 1
-            return "።\n\n" if count % 2 == 0 else "።"
-
-        text = re.sub(r"።", replace_eth, text)
+        # Break at the first ። after the character threshold.
+        text = _insert_paragraph_breaks(text, r"።", PARAGRAPH_MIN_CHARS)
 
     return text.strip()
 
@@ -181,6 +297,7 @@ async def scraper():
             raw_text = clean_text(message.text, original_language)
             if not raw_text:
                 continue
+            title = extract_title(message.text)
 
             if message.photo:
                 imagePath = await message.download_media(file=media_dir)
@@ -189,6 +306,7 @@ async def scraper():
                 {
                     "id": message.id,
                     "content": raw_text,
+                    "title": title,
                     "language": original_language,
                     "image": imagePath or "",
                     "source": c,

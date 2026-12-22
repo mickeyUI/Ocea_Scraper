@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Play,
@@ -8,6 +8,7 @@ import {
   ListTodo,
   CheckCircle2,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import UnprocessedCard from "../components/UnprocessedCard";
 import QueueCard from "../components/QueueCard";
@@ -16,10 +17,22 @@ import OpenPanel from "../components/OpenPanel";
 import ProcessedPanel from "../components/ProcessedPanel";
 import { api } from "../services/api";
 
+const REFRESH_MS = 30000;
+
+const itemKey = (article) => {
+  const source = article?.source || article?.channelSource || "";
+  const id = article?.id ?? article?.postId ?? article?.sourceKey ?? "";
+  return `${source}::${id}`;
+};
+
+const isQueueItem = (article) => article?.editorDecision === "publish";
+
 export default function Dashboard() {
   const [unprocessed, setUnprocessed] = useState([]);
-  const [queue, setQueue] = useState([]);
   const [processed, setProcessed] = useState([]);
+  const [workerStatus, setWorkerStatus] = useState(null);
+
+  const [scrapedFilter, setScrapedFilter] = useState("all");
 
   const [selectedArticle, setSelectedArticle] = useState(null);
   const [panelOpen, setPanelOpen] = useState(false);
@@ -29,41 +42,136 @@ export default function Dashboard() {
   const [isScraping, setIsScraping] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [publishingKey, setPublishingKey] = useState(null);
+
+  /*
+   * --------------------------------------------------
+   * DATA LOADING
+   * --------------------------------------------------
+   */
+
+  const refreshDashboard = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setIsRefreshing(true);
+
+    try {
+      const [fetchedUnprocessed, fetchedProcessed, fetchedStatus] =
+        await Promise.allSettled([
+          api.getUnprocessed(),
+          api.getProcessed(),
+          api.getAutoStatus(),
+        ]);
+
+      if (fetchedUnprocessed.status === "fulfilled") {
+        setUnprocessed(
+          Array.isArray(fetchedUnprocessed.value) ? fetchedUnprocessed.value : [],
+        );
+      }
+
+      if (fetchedProcessed.status === "fulfilled") {
+        setProcessed(
+          Array.isArray(fetchedProcessed.value) ? fetchedProcessed.value : [],
+        );
+      }
+
+      if (fetchedStatus.status === "fulfilled") {
+        const status = fetchedStatus.value;
+        setWorkerStatus(status && typeof status === "object" ? status : null);
+      }
+    } catch (error) {
+      console.error("Failed to load dashboard:", error);
+    } finally {
+      if (!silent) setIsRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshDashboard();
+  }, [refreshDashboard]);
+
+  // Pick up AI edits made by auto_worker.py while the dashboard is open.
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === "visible") {
+        refreshDashboard({ silent: true });
+      }
+    };
+
+    const intervalId = window.setInterval(tick, REFRESH_MS);
+    return () => window.clearInterval(intervalId);
+  }, [refreshDashboard]);
+
+  /*
+   * --------------------------------------------------
+   * DERIVED COLUMNS
+   * --------------------------------------------------
+   */
+
+  const queue = useMemo(() => {
+    return unprocessed.filter(isQueueItem).sort((a, b) => {
+      const scoreA = Number(a?.editorScore ?? -1);
+      const scoreB = Number(b?.editorScore ?? -1);
+
+      if (scoreB !== scoreA) return scoreB - scoreA;
+
+      const dateA = new Date(a?.postedAt || 0).getTime();
+      const dateB = new Date(b?.postedAt || 0).getTime();
+      return dateB - dateA;
+    });
+  }, [unprocessed]);
+
+  const scrapedAll = useMemo(
+    () => unprocessed.filter((article) => !isQueueItem(article)),
+    [unprocessed],
+  );
+
+  const scrapedCounts = useMemo(() => {
+    const counts = { all: scrapedAll.length, new: 0, review: 0, drop: 0 };
+
+    for (const article of scrapedAll) {
+      if (article?.editorDecision === "review") counts.review += 1;
+      else if (article?.editorDecision === "drop") counts.drop += 1;
+      else counts.new += 1;
+    }
+
+    return counts;
+  }, [scrapedAll]);
+
+  const scraped = useMemo(() => {
+    if (scrapedFilter === "all") return scrapedAll;
+
+    if (scrapedFilter === "new") {
+      return scrapedAll.filter(
+        (article) =>
+          article?.editorDecision !== "review" &&
+          article?.editorDecision !== "drop",
+      );
+    }
+
+    return scrapedAll.filter(
+      (article) => article?.editorDecision === scrapedFilter,
+    );
+  }, [scrapedAll, scrapedFilter]);
 
   /*
    * --------------------------------------------------
    * SCRAPER ACTIONS
    * --------------------------------------------------
    */
-  useEffect(() => {
-    const loadDashboard = async () => {
-      try {
-        const [fetchedUprocessed, fetchedProcessed] = await Promise.all([
-          api.getUnprocessed(),
-          api.getProcessed(),
-        ]);
-        setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
-        setProcessed(Array.isArray(fetchedProcessed) ? fetchedProcessed : []);
-      } catch (error) {
-        console.error("Failed to load dashboard:", error);
-      }
-    };
-    loadDashboard();
-  }, []);
 
   const handleStartScraping = async () => {
     if (isScraping) return;
 
     try {
       setIsScraping(true);
-      console.log("Starting scraper...");
       await api.startScrapping();
-      const fetchedUprocessed = await api.getUnprocessed();
-      setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
-      // TODO:
-      // Refresh unprocessed articles after scraping.
+      await refreshDashboard({ silent: true });
+      toast.success(
+        "Scraping finished. The AI worker will analyze new posts on its next cycle.",
+      );
     } catch (error) {
       console.error("Scraping failed:", error);
+      toast.error(error?.message || "Scraping failed");
     } finally {
       setIsScraping(false);
     }
@@ -73,7 +181,7 @@ export default function Dashboard() {
     if (isClearing) return;
 
     const confirmed = window.confirm(
-      "Are you sure you want to clear all unprocessed articles?",
+      "Are you sure you want to clear all scraped articles? This also clears the AI queue.",
     );
 
     if (!confirmed) return;
@@ -81,9 +189,11 @@ export default function Dashboard() {
     try {
       setIsClearing(true);
       await api.clearUnprocessed();
-      setUnprocessed([]);
+      await refreshDashboard({ silent: true });
+      toast.success("Scraped list cleared");
     } catch (error) {
       console.error("Failed to clear list:", error);
+      toast.error(error?.message || "Failed to clear list");
     } finally {
       setIsClearing(false);
     }
@@ -95,29 +205,15 @@ export default function Dashboard() {
    * --------------------------------------------------
    */
 
-  const handleQueuing = (article) => {
-    // Remove from unprocessed
-    setUnprocessed((current) => current.filter((item) => item.id !== article.id));
-
-    // Add to queue
-    setQueue((current) => [...current, article]);
-  };
-
-  const handleRemoveFromQueue = (article) => {
-    setQueue((current) => current.filter((item) => item.id !== article.id));
-
-    // Put it back into unprocessed
-    setUnprocessed((current) => [article, ...current]);
-  };
-
   const handleEdit = async (article) => {
     try {
-      console.log(article);
       await api.editUnprocessed(article);
-      const fetchedUprocessed = await api.getUnprocessed();
-      setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
-    } catch (e) {
-      console.log("couldn't edit", e.message);
+      await refreshDashboard({ silent: true });
+      handleClosePanel();
+      toast.success("Article updated");
+    } catch (error) {
+      console.error("Couldn't edit article:", error);
+      toast.error(error?.message || "Couldn't save article");
     }
   };
 
@@ -127,7 +223,9 @@ export default function Dashboard() {
 
     setProcessed((current) =>
       current.map((item) =>
-        String(item.id) === String(id) ? { ...item, category: nextCategory } : item,
+        String(item.id) === String(id)
+          ? { ...item, category: nextCategory }
+          : item,
       ),
     );
 
@@ -154,39 +252,86 @@ export default function Dashboard() {
 
   /*
    * --------------------------------------------------
-   * PROCESSING
+   * PUBLISHING
    * --------------------------------------------------
    */
+
+  const handleProcessArticle = async (article) => {
+    const key = itemKey(article);
+    if (publishingKey) return;
+
+    const confirmed = window.confirm(
+      "Publish this article now? It will be translated, summarized and sent to Firebase.",
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setPublishingKey(key);
+      const result = await api.process([article]);
+      const failed = result?.failed || [];
+
+      if (failed.length > 0) {
+        toast.error("Publishing failed. The article stays in the list.");
+      } else {
+        toast.success("Article published");
+      }
+
+      await refreshDashboard({ silent: true });
+    } catch (error) {
+      console.error("Processing failed:", error);
+      toast.error(error?.message || "Publishing failed");
+    } finally {
+      setPublishingKey(null);
+    }
+  };
 
   const handleProcessAll = async () => {
     if (isProcessing || queue.length === 0) return;
 
+    const confirmed = window.confirm(
+      `Publish ${queue.length} queued article${queue.length === 1 ? "" : "s"}?`,
+    );
+
+    if (!confirmed) return;
+
     try {
       setIsProcessing(true);
       const result = await api.process(queue);
-      const processedKeys = new Set(
-        (result?.processedItems || []).map(
-          (item) => `${String(item.id)}\u0000${String(item.source || "")}`,
-        ),
-      );
-      setQueue((current) =>
-        current.filter(
-          (article) =>
-            !processedKeys.has(
-              `${String(article.id)}\u0000${String(article.source || "")}`,
-            ),
-        ),
-      );
-      const [fetchedUprocessed, fetchedProcessed] = await Promise.all([
-        api.getUnprocessed(),
-        api.getProcessed(),
-      ]);
-      setUnprocessed(Array.isArray(fetchedUprocessed) ? fetchedUprocessed : []);
-      setProcessed(Array.isArray(fetchedProcessed) ? fetchedProcessed : []);
+      const publishedCount = (result?.processedItems || []).length;
+      const failedCount = (result?.failed || []).length;
+
+      if (failedCount > 0) {
+        toast.warning(
+          `${publishedCount} published, ${failedCount} failed and kept in the queue.`,
+        );
+      } else {
+        toast.success(
+          `${publishedCount} article${publishedCount === 1 ? "" : "s"} published`,
+        );
+      }
+
+      await refreshDashboard({ silent: true });
     } catch (error) {
       console.error("Processing failed:", error);
+      toast.error(error?.message || "Publishing failed");
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleSendBack = async (article) => {
+    try {
+      await api.setQueueDecision({
+        id: article.id,
+        source: article.source,
+        decision: "review",
+      });
+      toast.success("Sent back to review");
+      await refreshDashboard({ silent: true });
+    } catch (error) {
+      console.error("Couldn't update queue:", error);
+      toast.error(error?.message || "Couldn't update queue");
     }
   };
 
@@ -204,7 +349,7 @@ export default function Dashboard() {
         <motion.header
           initial={{ opacity: 0, y: -10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="mb-6 flex items-center justify-between"
+          className="mb-6 flex flex-wrap items-center justify-between gap-4"
         >
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">
@@ -212,11 +357,27 @@ export default function Dashboard() {
             </h1>
 
             <p className="mt-1 text-sm text-zinc-500">
-              Scrape, review, process and publish your articles.
+              Scrape, let the AI edit, review and publish your articles.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <WorkerStatusPill status={workerStatus} />
+
+            {/* REFRESH */}
+
+            <button
+              onClick={() => refreshDashboard()}
+              disabled={isRefreshing}
+              className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-sm font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <RefreshCw
+                size={16}
+                className={isRefreshing ? "animate-spin" : ""}
+              />
+              Refresh
+            </button>
+
             {/* START SCRAPING */}
 
             <button
@@ -256,54 +417,61 @@ export default function Dashboard() {
 
         {/* ================= STATS ================= */}
 
-        <div className="mb-6 grid grid-cols-3 gap-4">
+        <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
           <StatCard
             icon={<Inbox size={18} />}
-            label="Unprocessed"
-            value={unprocessed.length}
+            label="All Scraped"
+            value={scrapedAll.length}
+            hint={`${scrapedCounts.review} need review · ${scrapedCounts.drop} dropped`}
           />
 
           <StatCard
             icon={<ListTodo size={18} />}
-            label="Queued"
+            label="Queue"
             value={queue.length}
+            hint="AI-approved and ready"
           />
 
           <StatCard
             icon={<CheckCircle2 size={18} />}
-            label="Processed"
+            label="Published"
             value={processed.length}
+            hint="Live in Firebase"
           />
         </div>
 
         {/* ================= MAIN DASHBOARD ================= */}
 
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
-          {/* ================= UNPROCESSED ================= */}
+          {/* ================= ALL SCRAPED ================= */}
 
           <DashboardSection
-            title="Unprocessed"
-            count={unprocessed.length}
-            description="Articles waiting to be reviewed."
+            title="All Scraped"
+            count={scrapedAll.length}
+            description="Scraped posts not in the AI queue."
+            toolbar={
+              <FilterChips
+                value={scrapedFilter}
+                onChange={setScrapedFilter}
+                counts={scrapedCounts}
+              />
+            }
           >
             <div className="space-y-3">
               <AnimatePresence mode="popLayout">
-                {unprocessed.map((article) => (
+                {scraped.map((article) => (
                   <motion.div
-                    key={article.id}
+                    key={itemKey(article)}
                     layout
                     initial={{ opacity: 0, scale: 0.97 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    exit={{
-                      opacity: 0,
-                      scale: 0.97,
-                      x: -20,
-                    }}
+                    exit={{ opacity: 0, scale: 0.97, x: -20 }}
                     transition={{ duration: 0.2 }}
                   >
                     <UnprocessedCard
                       article={article}
-                      onProcess={() => handleQueuing(article)}
+                      isPublishing={publishingKey === itemKey(article)}
+                      onProcess={() => handleProcessArticle(article)}
                       onEdit={() => {
                         setSelectedArticle(article);
                         setPanelOpen(true);
@@ -313,10 +481,14 @@ export default function Dashboard() {
                 ))}
               </AnimatePresence>
 
-              {unprocessed.length === 0 && (
+              {scraped.length === 0 && (
                 <EmptyState
                   icon={<Inbox size={22} />}
-                  text="No unprocessed articles"
+                  text={
+                    scrapedAll.length === 0
+                      ? "No scraped articles"
+                      : "No articles match this filter"
+                  }
                 />
               )}
             </div>
@@ -325,18 +497,21 @@ export default function Dashboard() {
           {/* ================= QUEUE ================= */}
 
           <DashboardSection
-            title="Processing Queue"
+            title="Queue"
             count={queue.length}
-            description="Articles waiting to be processed."
+            description="AI-approved and edited, ready to publish."
             action={
               <button
                 onClick={handleProcessAll}
                 disabled={queue.length === 0 || isProcessing}
                 className="flex items-center gap-2 rounded-md bg-white px-3 py-1.5 text-xs font-medium text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {isProcessing && <RefreshCw size={13} className="animate-spin" />}
-
-                {isProcessing ? "Processing..." : "Process All"}
+                {isProcessing ? (
+                  <RefreshCw size={13} className="animate-spin" />
+                ) : (
+                  <Play size={13} />
+                )}
+                {isProcessing ? "Publishing..." : "Publish All"}
               </button>
             }
           >
@@ -344,44 +519,39 @@ export default function Dashboard() {
               <AnimatePresence mode="popLayout">
                 {queue.map((article, index) => (
                   <motion.div
-                    key={article.id}
+                    key={itemKey(article)}
                     layout
-                    initial={{
-                      opacity: 0,
-                      x: -20,
-                    }}
-                    animate={{
-                      opacity: 1,
-                      x: 0,
-                    }}
-                    exit={{
-                      opacity: 0,
-                      x: 20,
-                    }}
+                    initial={{ opacity: 0, x: -20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 20 }}
                   >
                     <QueueCard
                       article={article}
                       position={index + 1}
-                      onRemove={() => handleRemoveFromQueue(article)}
+                      onSendBack={() => handleSendBack(article)}
                       onEdit={() => {
                         setSelectedArticle(article);
                         setPanelOpen(true);
                       }}
+                      onPublish={() => handleProcessArticle(article)}
                     />
                   </motion.div>
                 ))}
               </AnimatePresence>
 
               {queue.length === 0 && (
-                <EmptyState icon={<ListTodo size={22} />} text="Queue is empty" />
+                <EmptyState
+                  icon={<ListTodo size={22} />}
+                  text="Queue is empty — no AI-approved posts yet"
+                />
               )}
             </div>
           </DashboardSection>
 
-          {/* ================= PROCESSED ================= */}
+          {/* ================= PUBLISHED ================= */}
 
           <DashboardSection
-            title="Processed"
+            title="Published"
             count={processed.length}
             description="Articles retrieved from Firebase."
             action={
@@ -413,20 +583,11 @@ export default function Dashboard() {
               <AnimatePresence mode="popLayout">
                 {processed.map((article) => (
                   <motion.div
-                    key={article.id}
+                    key={itemKey(article)}
                     layout
-                    initial={{
-                      opacity: 0,
-                      y: 10,
-                    }}
-                    animate={{
-                      opacity: 1,
-                      y: 0,
-                    }}
-                    exit={{
-                      opacity: 0,
-                      scale: 0.97,
-                    }}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97 }}
                   >
                     <ProcessedCard
                       article={article}
@@ -440,7 +601,7 @@ export default function Dashboard() {
               {processed.length === 0 && (
                 <EmptyState
                   icon={<CheckCircle2 size={22} />}
-                  text="No processed articles"
+                  text="No published articles"
                 />
               )}
             </div>
@@ -479,7 +640,14 @@ export default function Dashboard() {
  * =====================================================
  */
 
-function DashboardSection({ title, count, description, action, children }) {
+function DashboardSection({
+  title,
+  count,
+  description,
+  action,
+  toolbar,
+  children,
+}) {
   return (
     <section className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/40">
       {/* Section Header */}
@@ -500,16 +668,27 @@ function DashboardSection({ title, count, description, action, children }) {
         {action && <div>{action}</div>}
       </div>
 
+      {/* Toolbar */}
+
+      {toolbar && (
+        <div className="border-b border-zinc-800 px-3 py-2">{toolbar}</div>
+      )}
+
       {/* Cards */}
 
-      <div className="max-h-[calc(100vh-250px)] overflow-y-auto p-3">{children}</div>
+      <div className="max-h-[calc(100vh-250px)] overflow-y-auto p-3">
+        {children}
+      </div>
     </section>
   );
 }
 
-function StatCard({ icon, label, value }) {
+function StatCard({ icon, label, value, hint }) {
   return (
-    <motion.div whileHover={{ y: -2 }} className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+    <motion.div
+      whileHover={{ y: -2 }}
+      className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+    >
       <div className="flex items-center gap-3">
         <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-800 text-zinc-400">
           {icon}
@@ -519,10 +698,94 @@ function StatCard({ icon, label, value }) {
           <p className="text-xs text-zinc-500">{label}</p>
 
           <p className="mt-0.5 text-lg font-semibold">{value}</p>
+
+          {hint && <p className="mt-0.5 text-[10px] text-zinc-600">{hint}</p>}
         </div>
       </div>
     </motion.div>
   );
+}
+
+function FilterChips({ value, onChange, counts }) {
+  const filters = [
+    { id: "all", label: "All", count: counts.all },
+    { id: "new", label: "New", count: counts.new },
+    { id: "review", label: "Review", count: counts.review },
+    { id: "drop", label: "Dropped", count: counts.drop },
+  ];
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {filters.map((filter) => {
+        const active = value === filter.id;
+
+        return (
+          <button
+            key={filter.id}
+            onClick={() => onChange(filter.id)}
+            className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+              active
+                ? "bg-white text-black"
+                : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            }`}
+          >
+            {filter.label}{" "}
+            <span className={active ? "text-black/60" : "text-zinc-600"}>
+              {filter.count}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function WorkerStatusPill({ status }) {
+  const running = Boolean(status?.running);
+  const mode = status?.mode;
+  const lastFinished = status?.lastCycle?.finishedAt;
+  const updatedAt = status?.updatedAt;
+
+  const title = [
+    mode ? `mode: ${mode}` : null,
+    lastFinished ? `last cycle: ${formatDateTime(lastFinished)}` : null,
+    updatedAt ? `status updated: ${formatDateTime(updatedAt)}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return (
+    <div
+      title={title || "Auto worker status unavailable"}
+      className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-xs text-zinc-400"
+    >
+      <span
+        className={`h-2 w-2 rounded-full ${
+          running ? "bg-emerald-400" : "bg-zinc-600"
+        }`}
+      />
+
+      <span>
+        Worker {running ? "running" : "idle"}
+        {mode ? ` · ${mode}` : ""}
+      </span>
+    </div>
+  );
+}
+
+function formatDateTime(value) {
+  if (!value) return "unknown";
+
+  try {
+    return new Date(value).toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "unknown";
+  }
 }
 
 function EmptyState({ icon, text }) {
@@ -530,7 +793,7 @@ function EmptyState({ icon, text }) {
     <div className="flex min-h-[180px] flex-col items-center justify-center rounded-lg border border-dashed border-zinc-800 text-zinc-600">
       {icon}
 
-      <p className="mt-2 text-xs">{text}</p>
+      <p className="mt-2 max-w-[220px] text-center text-xs">{text}</p>
     </div>
   );
 }

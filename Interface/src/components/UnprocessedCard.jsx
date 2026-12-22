@@ -1,7 +1,12 @@
 import { motion } from "framer-motion";
-import { Pencil, Play, Clock, Radio } from "lucide-react";
+import { Pencil, Play, Clock, Radio, RefreshCw } from "lucide-react";
 
-export default function UnprocessedCard({ article, onProcess, onEdit }) {
+export default function UnprocessedCard({
+  article,
+  onProcess,
+  onEdit,
+  isPublishing = false,
+}) {
   const text = article?.content || "";
   const hasImage = Boolean(article?.image && article.image !== "");
 
@@ -61,6 +66,45 @@ export default function UnprocessedCard({ article, onProcess, onEdit }) {
           </div>
         </div>
 
+        {/* AI editor badge (fixed-height row to keep cards aligned) */}
+
+        <div className="mb-2 flex min-h-[1.25rem] flex-wrap items-center gap-1.5 text-[10px]">
+          {article?.editorDecision && (
+            <span
+              className={`rounded px-1.5 py-0.5 font-medium ${
+                article.editorDecision === "publish"
+                  ? "bg-emerald-950 text-emerald-400"
+                  : article.editorDecision === "review"
+                    ? "bg-amber-950 text-amber-400"
+                    : "bg-red-950 text-red-400"
+              }`}
+              title={(article.editorReasons || []).join(", ")}
+            >
+              AI: {article.editorDecision}
+            </span>
+          )}
+
+          {article?.editorScore !== undefined && article?.editorScore !== null && (
+            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">
+              score {article.editorScore}
+            </span>
+          )}
+
+          {article?.editorContentType && article.editorContentType !== "other" && (
+            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-500">
+              {article.editorContentType}
+            </span>
+          )}
+
+          {article?.originalContent &&
+            article?.content &&
+            article.originalContent !== article.content && (
+              <span className="rounded bg-blue-950 px-1.5 py-0.5 text-blue-300">
+                AI edited
+              </span>
+            )}
+        </div>
+
         {/* Title */}
 
         <h3 className="mb-2 line-clamp-2 min-h-[2.5rem] text-sm font-semibold leading-5 text-zinc-100">
@@ -84,10 +128,15 @@ export default function UnprocessedCard({ article, onProcess, onEdit }) {
         <div className="mt-4 flex gap-2 border-t border-zinc-800 pt-3">
           <button
             onClick={onProcess}
-            className="flex flex-1 items-center justify-center gap-2 rounded-md bg-white px-3 py-2 text-xs font-medium text-black transition hover:bg-zinc-200 active:scale-[0.98]"
+            disabled={isPublishing}
+            className="flex flex-1 items-center justify-center gap-2 rounded-md bg-white px-3 py-2 text-xs font-medium text-black transition hover:bg-zinc-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Play size={14} />
-            Process
+            {isPublishing ? (
+              <RefreshCw size={14} className="animate-spin" />
+            ) : (
+              <Play size={14} />
+            )}
+            {isPublishing ? "Publishing..." : "Publish"}
           </button>
 
           <button

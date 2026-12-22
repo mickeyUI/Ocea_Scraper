@@ -14,7 +14,9 @@ from google.api_core.exceptions import DeadlineExceeded
 import firebase_admin
 from firebase_admin import credentials, firestore
 
-MODEL_ID = "gemini-4-hydrogen"
+script_dir = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(script_dir, ".env"))
+MODEL_ID = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
 DEFAULT_PROGRESS_FILE = "translation_progress.json"
 POSTS_COLLECTION = "posts"
 
@@ -336,11 +338,6 @@ def main() -> int:
         help="Timeout in seconds for Firestore reads/writes.",
     )
     args = parser.parse_args()
-
-    # Load .env from script dir first, then cwd fallback.
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    load_dotenv(os.path.join(script_dir, ".env"))
-    load_dotenv()
 
     progress_path = args.progress_file
     if not os.path.isabs(progress_path):

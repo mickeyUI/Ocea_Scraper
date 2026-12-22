@@ -1,6 +1,7 @@
 import firebase_admin
 from firebase_admin import credentials, firestore, storage
 import os
+import hashlib
 from dotenv import load_dotenv
 from notification import breaking_news_notification
 from datetime import datetime, timezone
@@ -34,12 +35,22 @@ def getTodaysPosts():
 
 
 def save_post(post_data: dict):
-    doc_ref = db.collection("posts").document()
-    post_data["postId"] = doc_ref.id
+    source_key = str(post_data.get("sourceKey") or "").strip()
+    if source_key:
+        doc_id = hashlib.sha256(source_key.encode("utf-8")).hexdigest()
+        doc_ref = db.collection("posts").document(doc_id)
+        if doc_ref.get().exists:
+            # Idempotent: already published this source message.
+            return doc_ref.id
+    else:
+        doc_ref = db.collection("posts").document()
+
+    doc_id = doc_ref.id
+    post_data["postId"] = doc_id
     if post_data.get("isBreaking"):
-        breaking_news_notification(post_data.get("summarizedText", "Breaking news"), doc_ref.id)
+        breaking_news_notification(post_data.get("summarizedText", "Breaking news"), doc_id)
     doc_ref.set(post_data)
-    return doc_ref.id
+    return doc_id
 
 
 def update_post_category(post_id: str, category: str):

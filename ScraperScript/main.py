@@ -1,8 +1,10 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from anyio import open_file
+from typing import Optional
 import os
 import json
+import hashlib
 from Scrapper import scraper, report_tg
 from Process import Process
 from firebase_client import getTodaysPosts, update_post_category
@@ -52,15 +54,26 @@ VALID_CATEGORIES = [
 class UnprocessedData(BaseModel):
     id: int
     content: str
+    title: str = ""
     language: str = ""
     image: str = ""
     source: str = ""
     scrapedAt: str = ""
     postedAt: str = ""
+    # AI editor metadata (optional so older clients keep working).
+    editorCategory: Optional[str] = None
+    editorImportance: Optional[int] = None
+    editorIsBreaking: Optional[bool] = None
 
 
 class LstOfUnprocessedData(BaseModel):
     queued: list[UnprocessedData]
+
+
+class QueueDecisionUpdate(BaseModel):
+    id: int
+    source: str = ""
+    decision: str
 
 
 class ProcessedCategoryUpdate(BaseModel):
@@ -128,6 +141,8 @@ async def EditUnprocessed(data: UnprocessedData):
                     "source": data.source,
                     "scrapedAt": data.scrapedAt,
                     "postedAt": data.postedAt,
+                    "editorInputHash": hashlib.sha256((data.content or "").encode("utf-8")).hexdigest()[:24],
+                    "manualEditedAt": datetime.now(timezone.utc).isoformat(),
                 }
             )
             updated = True
@@ -146,6 +161,8 @@ async def EditUnprocessed(data: UnprocessedData):
                         "source": data.source,
                         "scrapedAt": data.scrapedAt,
                         "postedAt": data.postedAt,
+                        "editorInputHash": hashlib.sha256((data.content or "").encode("utf-8")).hexdigest()[:24],
+                        "manualEditedAt": datetime.now(timezone.utc).isoformat(),
                     }
                 )
                 updated = True
@@ -156,6 +173,44 @@ async def EditUnprocessed(data: UnprocessedData):
 
     await _write_json_list(JSON_FILE_PATH, current_data)
     return {"status": "success", "updated_data": current_data}
+
+
+@app.put("/queue/decision")
+async def SetQueueDecision(data: QueueDecisionUpdate):
+    if data.decision not in {"publish", "review", "drop"}:
+        raise HTTPException(
+            status_code=400,
+            detail="decision must be one of: publish, review, drop",
+        )
+
+    current_data = await _read_json_list(JSON_FILE_PATH)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated = False
+
+    def apply_decision(item):
+        item["editorDecision"] = data.decision
+        item["manualOverride"] = True
+        item["queueUpdatedAt"] = now_iso
+
+    for item in current_data:
+        if str(item.get("id")) == str(data.id) and str(item.get("source", "")) == str(data.source):
+            apply_decision(item)
+            updated = True
+            break
+
+    if not updated:
+        # fallback match by id only for older records
+        for item in current_data:
+            if str(item.get("id")) == str(data.id):
+                apply_decision(item)
+                updated = True
+                break
+
+    if not updated:
+        raise HTTPException(status_code=404, detail="Unprocessed item not found")
+
+    await _write_json_list(JSON_FILE_PATH, current_data)
+    return {"status": "success", "decision": data.decision}
 
 
 @app.delete("/clearUnprocessed")
@@ -230,6 +285,22 @@ async def ProcessAndPost(data: LstOfUnprocessedData):
 async def getProcessed():
     Processed = getTodaysPosts()
     return Processed
+
+
+AUTO_STATUS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_worker_status.json")
+
+
+@app.get("/auto/status")
+async def getAutoStatus():
+    if not os.path.exists(AUTO_STATUS_PATH):
+        return {"running": False, "lastCycle": None}
+    try:
+        async with await open_file(AUTO_STATUS_PATH, mode="r") as f:
+            content = await f.read()
+        data = json.loads(content) if content.strip() else {}
+        return data if isinstance(data, dict) else {"running": False, "lastCycle": None}
+    except Exception as exc:
+        return {"running": False, "lastCycle": None, "error": str(exc)}
 
 
 @app.put("/updateProcessedCategory/{post_id}")

@@ -5,4 +5,5 @@ groq>=1.7.0
 python-dotenv
 langdetect
 supabase
+pyyaml
 fastapi[standard]

@@ -47,7 +47,7 @@ export default function ProcessedCard({ article, onOpen, viewLanguage = "Amh" })
 
           <div className="absolute right-2 top-2 flex items-center gap-1.5 rounded-full bg-black/70 px-2 py-1 text-[10px] text-zinc-300 backdrop-blur-sm">
             <CheckCircle2 size={12} className="text-emerald-400" />
-            Processed
+            Published
           </div>
         </div>
       )}
@@ -58,7 +58,7 @@ export default function ProcessedCard({ article, onOpen, viewLanguage = "Amh" })
         {!article?.headerImage && (
           <div className="mb-2 flex items-center gap-1.5 text-[10px] text-emerald-400">
             <CheckCircle2 size={12} />
-            Processed
+            Published
           </div>
         )}
 

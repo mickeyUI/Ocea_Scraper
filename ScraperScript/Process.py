@@ -4,6 +4,7 @@ from translator import (
     translate_to_amharic,
 )
 from groq_client import (
+    VALID_CATEGORIES,
     classify_post,
     summarization,
 )
@@ -96,21 +97,23 @@ def Process(prePost):
             )
 
         language = (getattr(prePost, "language", "") or "").strip()
+        provided_title = str(getattr(prePost, "title", "") or "").strip()
+        if provided_title:
+            summrization_text = provided_title
+        else:
+            summrization_text = timed_stage(
+                "summarization", article_id, summarization, content
+            )
+
         if language == "Amh":
             text_am = content
             text_en = timed_stage(
                 "translate_to_english", article_id, translate_to_english, content
             )
-            summrization_text = timed_stage(
-                "summarization", article_id, summarization, content
-            )
         elif language == "En":
             text_en = content
             text_am = timed_stage(
                 "translate_to_amharic", article_id, translate_to_amharic, content
-            )
-            summrization_text = timed_stage(
-                "summarization", article_id, summarization, content
             )
         else:
             text_en = timed_stage(
@@ -119,9 +122,6 @@ def Process(prePost):
             text_am = timed_stage(
                 "translate_to_amharic", article_id, translate_to_amharic, content
             )
-            summrization_text = timed_stage(
-                "summarization", article_id, summarization, content
-            )
             if text_en == content and text_am != content:
                 language = "En"
             elif text_am == content and text_en != content:
@@ -129,17 +129,28 @@ def Process(prePost):
             else:
                 language = "Amh"
 
-        classifications = timed_stage(
-            "classification",
-            article_id,
-            classify_post,
-            text_en or text_am or content,
-        ) or {
-            "category": "Neutral",
-            "importance": 2,
-            "isBreaking": False,
-        }
+        editor_category = getattr(prePost, "editorCategory", None)
+        editor_importance = getattr(prePost, "editorImportance", None)
+        editor_is_breaking = getattr(prePost, "editorIsBreaking", None)
+        if editor_category in VALID_CATEGORIES:
+            classifications = {
+                "category": editor_category,
+                "importance": editor_importance if editor_importance in (1, 2, 3) else 2,
+                "isBreaking": bool(editor_is_breaking),
+            }
+        else:
+            classifications = timed_stage(
+                "classification",
+                article_id,
+                classify_post,
+                text_en or text_am or content,
+            ) or {
+                "category": "Neutral",
+                "importance": 2,
+                "isBreaking": False,
+            }
 
+        source_key = f"{source}:{article_id}" if source and article_id != "unknown" else ""
         post_data = {
             "summarizedText": summrization_text,
             "headerImage": supaUrl,
@@ -151,6 +162,7 @@ def Process(prePost):
             "importance": classifications.get("importance", 2),
             "isBreaking": bool(classifications.get("isBreaking", False)),
             "channelSource": source,
+            "sourceKey": source_key,
             "postedAt": datetime.now(timezone.utc).isoformat(),
             "scrapedAt": getattr(prePost, "scrapedAt", ""),
             "views": random.randint(20, 40),

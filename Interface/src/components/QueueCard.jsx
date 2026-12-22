@@ -1,7 +1,20 @@
 import { motion } from "framer-motion";
-import { GripVertical, Pencil, Trash2, Clock, Radio } from "lucide-react";
+import {
+  GripVertical,
+  Pencil,
+  Clock,
+  Radio,
+  Send,
+  Rocket,
+} from "lucide-react";
 
-export default function QueueCard({ article, position, onRemove, onEdit }) {
+export default function QueueCard({
+  article,
+  position,
+  onSendBack,
+  onEdit,
+  onPublish,
+}) {
   const text = article?.content || "";
 
   const preview = text
@@ -23,6 +36,21 @@ export default function QueueCard({ article, position, onRemove, onEdit }) {
       return "Unknown time";
     }
   };
+
+  const score =
+    article?.editorScore !== undefined && article?.editorScore !== null
+      ? article.editorScore
+      : null;
+  const confidence =
+    article?.editorConfidence !== undefined &&
+    article?.editorConfidence !== null
+      ? article.editorConfidence
+      : null;
+  const wasEdited = Boolean(
+    article?.originalContent &&
+      article?.content &&
+      article.originalContent !== article.content,
+  );
 
   return (
     <motion.article
@@ -60,6 +88,42 @@ export default function QueueCard({ article, position, onRemove, onEdit }) {
             </span>
           </div>
 
+          {/* AI decision metadata */}
+
+          <div className="mb-2 flex min-h-[1.25rem] flex-wrap items-center gap-1.5 text-[10px]">
+            <span
+              className="rounded bg-emerald-950 px-1.5 py-0.5 font-medium text-emerald-400"
+              title={(article?.editorReasons || []).join(", ")}
+            >
+              AI ready
+            </span>
+
+            {score !== null && (
+              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">
+                score {score}
+              </span>
+            )}
+
+            {confidence !== null && (
+              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-500">
+                {Math.round(Number(confidence) * 100)}% conf
+              </span>
+            )}
+
+            {article?.editorContentType &&
+              article.editorContentType !== "other" && (
+                <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-500">
+                  {article.editorContentType}
+                </span>
+              )}
+
+            {wasEdited && (
+              <span className="rounded bg-blue-950 px-1.5 py-0.5 text-blue-300">
+                AI edited
+              </span>
+            )}
+          </div>
+
           {/* Title */}
 
           {article?.title && (
@@ -74,9 +138,17 @@ export default function QueueCard({ article, position, onRemove, onEdit }) {
             {preview}
           </p>
 
+          {/* Editor summary */}
+
+          {article?.editorSummary && (
+            <p className="mt-1.5 line-clamp-2 text-[11px] italic leading-5 text-zinc-600">
+              {article.editorSummary}
+            </p>
+          )}
+
           {/* Actions */}
 
-          <div className="mt-3 flex items-center justify-end gap-2 border-t border-zinc-800 pt-3">
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5 border-t border-zinc-800 pt-3">
             <button
               onClick={onEdit}
               className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200 active:scale-[0.97]"
@@ -86,11 +158,19 @@ export default function QueueCard({ article, position, onRemove, onEdit }) {
             </button>
 
             <button
-              onClick={onRemove}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-zinc-500 transition hover:bg-red-950/40 hover:text-red-400 active:scale-[0.97]"
+              onClick={onSendBack}
+              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-zinc-500 transition hover:bg-amber-950/40 hover:text-amber-400 active:scale-[0.97]"
             >
-              <Trash2 size={13} />
-              Remove
+              <Send size={13} />
+              Send back
+            </button>
+
+            <button
+              onClick={onPublish}
+              className="flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-xs font-medium text-black transition hover:bg-zinc-200 active:scale-[0.97]"
+            >
+              <Rocket size={13} />
+              Publish
             </button>
           </div>
         </div>

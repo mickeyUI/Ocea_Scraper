@@ -1,0 +1,24 @@
+{
+  "updatedAt": "2026-12-21T12:36:16.541773+00:00",
+  "running": true,
+  "pid": 10744,
+  "mode": "review",
+  "lastCycle": {
+    "startedAt": "2026-12-21T12:36:04.707041+00:00",
+    "finishedAt": "2026-12-21T12:36:16.541673+00:00",
+    "mode": "review",
+    "scraped": true,
+    "scrapeError": null,
+    "analyzed": 1,
+    "decisions": {
+      "publish": 1,
+      "review": 0,
+      "drop": 0
+    },
+    "published": 0,
+    "dropped": 0,
+    "publishedIds": [],
+    "errors": [],
+    "remaining": 18
+  }
+}
