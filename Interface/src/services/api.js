@@ -65,6 +65,7 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({
         id: article.id,
+        title: article.title ?? "",
         content: article.content,
         language: article.language,
         image: article.image,

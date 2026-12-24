@@ -1,17 +1,17 @@
 {
-  "updatedAt": "2026-12-21T12:36:16.541773+00:00",
+  "updatedAt": "2026-12-22T15:44:14.240173+00:00",
   "running": true,
-  "pid": 10744,
+  "pid": 1616,
   "mode": "review",
   "lastCycle": {
-    "startedAt": "2026-12-21T12:36:04.707041+00:00",
-    "finishedAt": "2026-12-21T12:36:16.541673+00:00",
+    "startedAt": "2026-12-22T15:44:12.018638+00:00",
+    "finishedAt": "2026-12-22T15:44:14.240103+00:00",
     "mode": "review",
     "scraped": true,
     "scrapeError": null,
-    "analyzed": 1,
+    "analyzed": 0,
     "decisions": {
-      "publish": 1,
+      "publish": 0,
       "review": 0,
       "drop": 0
     },
@@ -19,6 +19,6 @@
     "dropped": 0,
     "publishedIds": [],
     "errors": [],
-    "remaining": 18
+    "remaining": 39
   }
 }

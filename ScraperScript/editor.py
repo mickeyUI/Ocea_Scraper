@@ -3,7 +3,12 @@ import logging
 import re
 from typing import Any
 
-from translator import generate_text
+from groq_client import (
+    EDITOR_MODEL_ID,
+    EDITOR_REASONING_EFFORT,
+    EDITOR_TIMEOUT_SECONDS,
+    generate_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,12 +59,27 @@ Review the scraped Telegram news post below and do a LIGHT editorial pass:
 Content types: news_report, breaking_news, analysis, opinion, press_release, sports_result,
 job_listing, market_price, advertisement, promotion, channel_notice, greeting, link_only, other.
 
-Newsworthiness rubric (0-100):
-- 30 public impact/importance
-- 25 timeliness
-- 20 factual detail (who/what/when/numbers)
-- 15 relevance to Ethiopian audience/source
-- 10 editorial completeness/readability
+This aggregator is for an ETHIOPIAN audience. The most important question is whether the post
+involves Ethiopia in any way. Score that separately from general news quality.
+
+Ethiopia relevance:
+- "direct": explicitly about Ethiopia, Ethiopians, the Ethiopian government, regions/cities,
+  Addis Ababa, the diaspora, Ethiopian athletes, businesses, institutions, or events.
+- "indirect": a clear link to Ethiopia or Ethiopians (Horn of Africa, Eritrea/Sudan/Somalia/Djibouti,
+  the Nile, African Union, Ethiopian diaspora communities, Ethiopian-linked organizations).
+- "none": no meaningful Ethiopia connection.
+
+Scoring (0-100):
+- ethiopiaRelevanceScore: strength of the Ethiopia connection (0 = none, 100 = directly about Ethiopia).
+- importanceForEthiopians: how important or interesting this is for Ethiopians to see.
+  A direct Ethiopia story with major impact scores high. A non-Ethiopia story scores high only
+  if it is genuinely exceptional and globally significant enough that Ethiopians should know.
+- newsworthiness: general quality independent of Ethiopia relevance:
+  - 30 public impact/importance
+  - 25 timeliness
+  - 20 factual detail (who/what/when/numbers)
+  - 15 editorial completeness/readability
+  - 10 clarity of the news hook
 
 Return ONLY a valid JSON object (no markdown, no explanation) with exactly these fields:
 {
@@ -70,6 +90,9 @@ Return ONLY a valid JSON object (no markdown, no explanation) with exactly these
   "importance": 1 or 2 or 3 (1=minor, 2=normal, 3=major),
   "isBreaking": true or false,
   "isNews": true or false,
+  "ethiopiaRelevance": "direct" or "indirect" or "none",
+  "ethiopiaRelevanceScore": integer 0-100,
+  "importanceForEthiopians": integer 0-100,
   "newsworthiness": integer 0-100,
   "confidence": number 0.0-1.0,
   "sensitive": true or false,
@@ -186,6 +209,10 @@ def _normalize_result(raw: dict[str, Any], original_text: str, language_hint: st
     if category not in VALID_CATEGORIES:
         category = "Neutral"
 
+    ethiopia_relevance = str(raw.get("ethiopiaRelevance") or "").strip().lower()
+    if ethiopia_relevance not in {"direct", "indirect", "none"}:
+        ethiopia_relevance = ""
+
     reasons = raw.get("reasons")
     if isinstance(reasons, list):
         reasons = [str(item).strip() for item in reasons if str(item).strip()]
@@ -202,6 +229,9 @@ def _normalize_result(raw: dict[str, Any], original_text: str, language_hint: st
         "importance": _as_int(raw.get("importance"), default=2, minimum=1, maximum=3),
         "isBreaking": _as_bool(raw.get("isBreaking"), False),
         "isNews": _as_bool(raw.get("isNews"), content_type in {"news_report", "breaking_news", "analysis", "sports_result"}),
+        "ethiopiaRelevance": ethiopia_relevance,
+        "ethiopiaRelevanceScore": _as_int(raw.get("ethiopiaRelevanceScore"), default=0, minimum=0, maximum=100),
+        "importanceForEthiopians": _as_int(raw.get("importanceForEthiopians"), default=0, minimum=0, maximum=100),
         "newsworthiness": _as_int(raw.get("newsworthiness"), default=0, minimum=0, maximum=100),
         "confidence": _as_float(raw.get("confidence"), default=0.0, minimum=0.0, maximum=1.0),
         "sensitive": _as_bool(raw.get("sensitive"), False),
@@ -221,7 +251,15 @@ def analyze_and_edit(content: str, language_hint: str = "") -> dict[str, Any]:
 
     prompt = f"Language hint: {language_hint or 'unknown'}\n\nText to review:\n{text}"
     try:
-        raw = generate_text(SYSTEM_INSTRUCTION, prompt)
+        raw = generate_text(
+            SYSTEM_INSTRUCTION,
+            prompt,
+            response_format={"type": "json_object"},
+            temperature=0.1,
+            reasoning_effort=EDITOR_REASONING_EFFORT,
+            timeout=EDITOR_TIMEOUT_SECONDS,
+            model=EDITOR_MODEL_ID,
+        )
     except Exception as exc:
         raise EditorError(str(exc)) from exc
 
@@ -239,6 +277,9 @@ def fallback_result(content: str, language_hint: str = "", error: Exception | No
         "importance": 2,
         "isBreaking": False,
         "isNews": False,
+        "ethiopiaRelevance": "",
+        "ethiopiaRelevanceScore": 0,
+        "importanceForEthiopians": 0,
         "newsworthiness": 0,
         "confidence": 0.0,
         "sensitive": False,

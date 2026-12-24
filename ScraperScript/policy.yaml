@@ -32,14 +32,31 @@ always_review_content_types:
   - job_listing
   - market_price
 
+# Ethiopia-first scoring.
+# The AI returns:
+#   ethiopiaRelevance: direct | indirect | none
+#   ethiopiaRelevanceScore: 0-100 (strength of the Ethiopia connection)
+#   importanceForEthiopians: 0-100 (how much Ethiopians should care/be interested)
+#   newsworthiness: 0-100 (general news quality)
+scoring:
+  ethiopia_relevance:
+    # Non-Ethiopia posts are dropped unless they clear the exceptional bar below.
+    allow_exceptional_non_ethiopia: true
+    exceptional_non_ethiopia:
+      min_importance_for_ethiopians: 85
+      min_newsworthiness: 70
+
 thresholds:
   auto_publish:
-    min_newsworthiness: 70
+    min_newsworthiness: 65
+    min_importance_for_ethiopians: 65
     min_confidence: 0.75
     require_is_news: true
   review:
     min_newsworthiness: 45
+    min_importance_for_ethiopians: 45
   drop_below_newsworthiness: 45
+  drop_below_importance_for_ethiopians: 35
 
 review_rules:
   # Sensitive topics and breaking news are NOT a review trigger: they come from formal news sources.
@@ -55,6 +72,9 @@ limits:
   max_items_per_cycle: 10
   max_auto_publishes_per_cycle: 5
   retry_failed_process_after_seconds: 300
+  # Editor failures retry with exponential backoff, then stop for manual handling.
+  max_editor_attempts: 3
+  editor_retry_backoff_seconds: 3600
 
 worker:
   interval_seconds: 600

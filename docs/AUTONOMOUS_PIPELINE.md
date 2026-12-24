@@ -17,10 +17,10 @@ Scrape + deterministic cleanup + title extraction
    ↓
 unprocessed.json
    ↓  auto_worker.py --loop
-Deterministic prefilter (policy.py)
-   ├─ fails → decision = drop (no AI call)
+Deterministic prefilter + duplicate check (policy.py)
+   ├─ fails / duplicate → decision = drop (no AI call)
    ↓ passes
-Gemini editorial pass (editor.py)
+Groq editorial pass (editor.py, multi-key)
    ↓ structured JSON
 Policy decision (policy.py)
    ├─ publish → review mode: appears in UI Queue; auto mode: Process() runs automatically
@@ -28,11 +28,13 @@ Policy decision (policy.py)
    └─ drop    → review mode: stays in All Scraped; auto mode: moved to dropped.json
    ↓
 Process.py
-   ├─ image → Supabase
-   ├─ translation → Gemini (translator.py)
-   ├─ title → extracted title, or Groq summarization only when no title exists
+   ├─ existing sourceKey check → skip LLM if already published
+   ├─ per-sourceKey process lock → prevents duplicate concurrent work
+   ├─ language detection → exactly ONE translation → Gemini (translator.py)
+   ├─ title → extracted title (scraper or deterministic fallback), or Groq summarization only when no title exists
    ├─ category/importance/breaking → AI editor values, or Groq classification
-   └─ Firestore (idempotent by sourceKey)
+   ├─ image → Supabase (only after LLM stages succeed)
+   └─ Firestore save (idempotent by sourceKey) → delete local image
 ```
 
 Key idea: **the worker edits and classifies, the YAML policy decides, and the dashboard shows the result.** The Queue is no longer a manual staging list; it is a live view of items the AI marked `publish`.
@@ -69,8 +71,8 @@ Key idea: **the worker edits and classifies, the YAML policy decides, and the da
           ▼                                         ▼
 ┌─────────────────────────────┐        ┌──────────────────────────┐
 │ auto_worker.py --loop       │        │ React Dashboard          │
-│ • prefilter                 │        │ • All Scraped            │
-│ • Gemini editor             │        │ • Queue (AI publish)     │
+│ • prefilter + duplicate     │        │ • All Scraped            │
+│ • Groq editor (multi-key)   │        │ • Queue (AI publish)     │
 │ • policy.decide()           │        │ • Published              │
 │ • review/auto actions       │        └──────────────────────────┘
 └─────────┬───────────────────┘
@@ -78,9 +80,9 @@ Key idea: **the worker edits and classifies, the YAML policy decides, and the da
           ▼
 ┌─────────────────────────────┐
 │ Process.py                  │
-│ • Supabase image upload     │
 │ • Gemini translation        │
 │ • title + classification    │
+│ • Supabase image upload     │
 │ • Firestore save            │
 └─────────────────────────────┘
 ```
@@ -229,7 +231,7 @@ Existing items scraped before this feature have no `title`, so they still use AI
 
 ### 3.4 Deterministic prefilter — `policy.prefilter()`
 
-This stage only **classifies**, never edits text. It avoids spending Gemini calls on junk.
+This stage only **classifies**, never edits text. It avoids spending LLM calls on junk.
 
 Checks:
 
@@ -248,7 +250,7 @@ If any reason fires:
 
 - Content is normalized and fingerprinted (`policy.fingerprint`).
 - The worker reads `editor_audit.jsonl` for the last `duplicate_window_hours` (48h).
-- If another item has the same fingerprint, the item is marked duplicate.
+- The duplicate check happens **before** the editor LLM call. If another item has the same fingerprint, the LLM is skipped entirely and the item is marked `drop` (`duplicate_recent`).
 - The same item is excluded from matching itself.
 
 ---
@@ -264,12 +266,17 @@ editorInputHash == sha256(current content)
 editorProcessedAt set
 ```
 
-Gemini is called through `translator.generate_text()`:
+Groq is called through `groq_client.generate_text()`:
 
-- model: `GEMINI_MODEL` (default `gemini-4-hydrogen`)
-- multi-key rotation via `GEMINI_API_KEY`, `GEMINI_API_KEYS`, `GEMINI_API_KEY_*`
-- per-key cooldowns on quota/rate-limit errors
-- retries on transient failures
+- model: `GROQ_EDITOR_MODEL` or `GROQ_MODEL` (default `openai/gpt-oss-120b`)
+- JSON mode (`response_format: json_object`), temperature `0.1`
+- `reasoning_effort`: `GROQ_EDITOR_REASONING_EFFORT` (default `medium`)
+- timeout: `GROQ_EDITOR_TIMEOUT_SECONDS` (default `90`s); no artificial completion-token cap
+- multi-key rotation via `GROQ_API_KEY`, `GROQ_API_KEYS`, `GROQ_API_KEY_*`
+- per-key cooldowns on 429/quota errors (rotates immediately to the next key)
+- retries on transient failures, rotating keys on timeout/transport errors when multiple keys exist
+
+Translation stays on Gemini (`translator.py`): `GEMINI_API_KEY*` multi-key rotation, `thinking_level: low`, `GEMINI_TIMEOUT_MS` (default `600000`, 10 minutes), `GEMINI_MAX_ATTEMPTS` (default `3`), and `GEMINI_RETRY_BASE_BACKOFF_SECONDS` (default `5`, doubling per attempt). Transient failures (503 high demand, timeouts, connection errors) retry up to `GEMINI_MAX_ATTEMPTS` across keys via round-robin instead of excluding keys after one failure. Rate-limit/quota errors still cool the key down and rotate immediately.
 
 The editor instruction is intentionally conservative:
 
@@ -289,7 +296,10 @@ Structured output fields:
 | `importance` | 1, 2, or 3 |
 | `isBreaking` | boolean |
 | `isNews` | boolean |
-| `newsworthiness` | 0–100 |
+| `ethiopiaRelevance` | `direct`, `indirect`, or `none` |
+| `ethiopiaRelevanceScore` | 0–100 strength of the Ethiopia connection |
+| `importanceForEthiopians` | 0–100 how important/interesting this is for Ethiopians |
+| `newsworthiness` | 0–100 general news quality (impact, timeliness, detail, completeness, clarity) |
 | `confidence` | 0.0–1.0 |
 | `sensitive` | boolean |
 | `incompleteText` | boolean |
@@ -301,8 +311,8 @@ Structured output fields:
 Worker behavior:
 
 - On success: `item.content = editedText`, `originalContent` is preserved once, `language` may be updated.
-- On failure: original content is kept, decision falls back to `review`, `editorProcessedAt` is cleared, and the item retries next cycle.
-- Every successful analysis appends a line to `editor_audit.jsonl`.
+- On failure: original content is kept, decision falls back to `review`, `editorProcessedAt` is cleared, and `editorAttempts` is incremented. Retries use exponential backoff (`editor_retry_backoff_seconds * 2^(attempts-1)`). After `max_editor_attempts` (default 3) failures the item is marked `editorExhausted` and left for manual review with no further LLM calls.
+- Every successful analysis appends a line to `editor_audit.jsonl` (duplicate/prefilter skips are not audited).
 
 ---
 
@@ -315,7 +325,9 @@ Decision order:
 3. Editor error → fallback (`review` by default)
 4. Blocked content types → `drop`
 5. Always-review content types → `review`
-6. Score thresholds
+6. Quality/audience drop thresholds → `drop`
+7. Ethiopia gate: non-Ethiopia posts can only publish if exceptional
+8. Publish / review thresholds
 
 Blocked content types:
 
@@ -334,17 +346,34 @@ job_listing
 market_price
 ```
 
-Thresholds:
+Ethiopia-first scoring (`scoring` + `thresholds`):
 
 ```yaml
-auto_publish:
-  min_newsworthiness: 70
-  min_confidence: 0.75
-  require_is_news: true
-review:
-  min_newsworthiness: 45
-drop_below_newsworthiness: 45
+scoring:
+  ethiopia_relevance:
+    allow_exceptional_non_ethiopia: true
+    exceptional_non_ethiopia:
+      min_importance_for_ethiopians: 85
+      min_newsworthiness: 70
+
+thresholds:
+  auto_publish:
+    min_newsworthiness: 65
+    min_importance_for_ethiopians: 65
+    min_confidence: 0.75
+    require_is_news: true
+  review:
+    min_newsworthiness: 45
+    min_importance_for_ethiopians: 45
+  drop_below_newsworthiness: 45
+  drop_below_importance_for_ethiopians: 35
 ```
+
+How the gate works:
+
+- **Direct or indirect Ethiopia relevance:** publish when `newsworthiness ≥ 65`, `importanceForEthiopians ≥ 65`, confidence ≥ 0.75, `isNews`, and no review flags. Ethiopia relevance is necessary but not sufficient — weak/trivial Ethiopia posts drop below the thresholds or go to review between the thresholds.
+- **No Ethiopia relevance (`none`):** exceptional stories only. Publish requires `importanceForEthiopians ≥ 85` **and** `newsworthiness ≥ 70` (plus confidence/`isNews`/no review flags). Otherwise the item gets a `non_ethiopia_not_exceptional` review flag: moderate items go to review, low-interest items (`importanceForEthiopians < 35` or `newsworthiness < 45`) are dropped.
+- **Legacy items** analyzed before this schema have no `ethiopiaRelevance`; the gate is skipped and `newsworthiness` is used for both score and importance until they are re-analyzed (`EDITOR_SCHEMA_VERSION` forces that).
 
 Review flags that prevent auto-publish:
 
@@ -410,19 +439,22 @@ Inputs from the item:
 
 Steps:
 
-1. Upload image to Supabase (`ETNewsImages`) if an image path exists.
-2. Translate:
+1. **Early publish check:** if `sourceKey` already exists in Firestore (`post_exists`), return success immediately without any LLM calls. If the Firestore check fails, return failure rather than spending tokens blindly.
+2. **Per-sourceKey process lock:** `ScraperScript/.process_locks/<hash>.lock` prevents the API and auto worker (or duplicate clicks) from processing the same post concurrently. Busy = return failure; stale locks older than 30 min are cleared.
+3. **Language detection before translation:** normalize/`local script` detection (Ethiopic vs Latin) happens first, then exactly **one** Gemini translation call per post:
    - `Amh` → `textAm = content`, `textEn = Gemini`
-   - `En` → `textEn = content`, `textAm = Gemini`
-   - unknown → translate both, infer language
-3. Title:
+   - `En` (or detected English) → `textEn = content`, `textAm = Gemini`
+   - an AI-edited item already carries `editor.language`, so this usually matches.
+4. Title:
    - provided `title` → `summarizedText`
-   - otherwise Groq `summarization()` (max 10 words)
-4. Classification:
+   - otherwise try deterministic `extract_title(originalContent, content)` first
+   - otherwise Groq `summarization()` (max 10 words, input truncated to the first `GROQ_SUMMARIZATION_MAX_CHARS` = 1500 chars)
+5. Classification:
    - reuse `editorCategory` / `editorImportance` / `editorIsBreaking` when the category is valid
-   - otherwise Groq `classify_post()`
-5. Build `post_data` and save to Firestore.
-6. Delete the local image after success.
+   - otherwise Groq `classify_post()` (input truncated to `GROQ_CLASSIFY_MAX_CHARS` = 2000 chars)
+6. **Upload image to Supabase** (`ETNewsImages`, path `IMG/<filename>`, `upsert: true`) only after all LLM stages succeed, right before saving. Upload errors propagate so the item retries on the next cycle; a failed article never leaves an unreferenced bucket object. Retries overwrite the same path.
+7. Build `post_data` and save to Firestore (`save_post` is idempotent by `sourceKey`).
+8. Delete the local image after success. If the article was already published on retry, the `post_exists` branch deletes the leftover local image without re-uploading or re-running LLM stages.
 
 Firestore `posts` document fields:
 
@@ -460,7 +492,7 @@ doc_id    = sha256(sourceKey)
 - Breaking-news notification runs only when a new document is saved.
 - If `sourceKey` is missing (older items), a random document is created.
 
-This protects against duplicate publishing when a process retries.
+Process also checks `post_exists(sourceKey)` **before** any LLM call, so republishing an item or retrying after partial success does not re-run translation/headline/classification. A per-sourceKey lock stops concurrent API + worker processing of the same post.
 
 ---
 
@@ -471,7 +503,7 @@ Each cycle:
 1. Scrape new Telegram messages (unless `--skip-scrape`).
 2. Read `unprocessed.json`.
 3. Load recent audit fingerprints.
-4. Run the AI editorial pass for new/changed items (max `max_items_per_cycle`, default 10).
+4. Run the AI editorial pass for new/changed items (max `max_items_per_cycle`, default 10). Prefilters and recent duplicates skip the LLM; failed items back off and stop after `max_editor_attempts`.
 5. Apply mode-dependent actions.
 6. Write `unprocessed.json` if anything changed.
 7. Write `auto_worker_status.json`.
@@ -492,6 +524,7 @@ Each cycle:
 | `editor_audit.jsonl` | One JSON line per successful AI analysis and decision |
 | `auto_worker_status.json` | Status consumed by `GET /auto/status` |
 | `auto_worker.lock` | Prevents overlapping workers |
+| `.process_locks/*.lock` | Per-`sourceKey` publish locks (cross-process); ignored by git |
 | `lastScraped.json` | Last Telegram message ID per channel |
 
 ### Status shape
@@ -560,7 +593,11 @@ Each cycle:
 | `editorInputHash` | worker / edit API | hash used to skip unchanged items |
 | `editorDecision` | worker / queue API | `publish`, `review`, `drop` |
 | `editorReasons` | worker | reason strings |
-| `editorScore` | worker | newsworthiness 0–100 |
+| `editorScore` | worker | newsworthiness (general quality) 0–100 |
+| `editorEthiopiaRelevance` | worker | `direct`, `indirect`, `none` |
+| `editorEthiopiaRelevanceScore` | worker | 0–100 strength of Ethiopia connection |
+| `editorImportanceForEthiopians` | worker | 0–100 audience importance |
+| `editorSchemaVersion` | worker | editor rubric version; bump forces re-analysis |
 | `editorConfidence` | worker | 0.0–1.0 |
 | `editorContentType` | worker | content type |
 | `editorCategory` | worker | Firestore category |
@@ -572,6 +609,8 @@ Each cycle:
 | `editorModel` | worker | model name |
 | `editorError` | worker | last editor error, if any |
 | `editorLastErrorAt` | worker | last editor failure time |
+| `editorAttempts` | worker | consecutive editor failures (reset on success) |
+| `editorExhausted` | worker | true after `max_editor_attempts`; no more LLM retries |
 | `manualOverride` | queue API | set when a user changes the decision |
 | `queueUpdatedAt` | queue API | last queue decision change |
 | `manualEditedAt` | edit API | last manual content edit |
@@ -588,12 +627,12 @@ Each cycle:
 | `ScraperScript/Scrapper.py` | Telegram scraping, deterministic cleanup, title extraction, language detection |
 | `ScraperScript/policy.yaml` | Human-editable mode, prefilters, thresholds, limits |
 | `ScraperScript/policy.py` | Policy loading, prefilter, fingerprints, decision engine |
-| `ScraperScript/editor.py` | Gemini editorial pass and structured result normalization |
-| `ScraperScript/auto_worker.py` | Autonomous scrape → edit → decide → publish loop, audit, status, lock |
-| `ScraperScript/Process.py` | Translation, title fallback, classification, Firestore payload |
-| `ScraperScript/translator.py` | Gemini client, key rotation, cooldowns, translate helpers |
-| `ScraperScript/groq_client.py` | Groq headline generation and fallback classification |
-| `ScraperScript/firebase_client.py` | Firestore reads and idempotent publish |
+| `ScraperScript/editor.py` | Groq editorial pass and structured result normalization |
+| `ScraperScript/auto_worker.py` | Autonomous scrape → edit → decide → publish loop, audit, status, duplicate pre-check, editor backoff, lock |
+| `ScraperScript/Process.py` | Early publish check, process lock, single translation after detection, title fallback, classification, Firestore payload |
+| `ScraperScript/translator.py` | Gemini client (translations), key rotation, cooldowns |
+| `ScraperScript/groq_client.py` | Multi-key Groq client: editorial pass, headline generation, classification fallback |
+| `ScraperScript/firebase_client.py` | Firestore reads, `post_exists`, idempotent publish |
 | `ScraperScript/main.py` | FastAPI endpoints used by the dashboard |
 | `ScraperScript/backfill_translations.py` | Separate utility for backfilling translations on older posts |
 | `Interface/src/pages/Dashboard.jsx` | Three-column dashboard, polling, actions |
@@ -704,14 +743,24 @@ always_review_content_types:
   - job_listing
   - market_price
 
+scoring:
+  ethiopia_relevance:
+    allow_exceptional_non_ethiopia: true
+    exceptional_non_ethiopia:
+      min_importance_for_ethiopians: 85
+      min_newsworthiness: 70
+
 thresholds:
   auto_publish:
-    min_newsworthiness: 70
+    min_newsworthiness: 65
+    min_importance_for_ethiopians: 65
     min_confidence: 0.75
     require_is_news: true
   review:
     min_newsworthiness: 45
+    min_importance_for_ethiopians: 45
   drop_below_newsworthiness: 45
+  drop_below_importance_for_ethiopians: 35
 
 review_rules:
   sensitive: false
@@ -726,6 +775,8 @@ limits:
   max_items_per_cycle: 10
   max_auto_publishes_per_cycle: 5
   retry_failed_process_after_seconds: 300
+  max_editor_attempts: 3
+  editor_retry_backoff_seconds: 3600
 
 worker:
   interval_seconds: 600
@@ -739,12 +790,27 @@ worker:
 | `TELEGRAM_API_HASH` | Telethon |
 | `TELEGRAM_PHONE` | Telethon |
 | `SESSION_STRING` | Telethon |
-| `GEMINI_API_KEY` | translation + AI editor |
+| `GEMINI_API_KEY` | translation |
 | `GEMINI_API_KEYS` | comma/space-separated Gemini keys |
 | `GEMINI_API_KEY_*` | additional numbered Gemini keys |
 | `GEMINI_MODEL` | Gemini model override (default `gemini-4-hydrogen`) |
-| `GROQ_API_KEY` | headline fallback + classification fallback |
+| `GEMINI_TIMEOUT_MS` | Gemini client timeout in ms (default `600000` = 10 min) |
+| `GEMINI_MAX_ATTEMPTS` | Gemini transient retry attempts (default `3`) |
+| `GEMINI_RETRY_BASE_BACKOFF_SECONDS` | Gemini retry backoff base seconds, doubles per attempt (default `5`) |
+| `GEMINI_TRANSLATION_THINKING_LEVEL` | Thinking level for translations (default `low`) |
+| `GROQ_API_KEY` | editorial pass + headline + classification |
+| `GROQ_API_KEYS` | comma/space-separated Groq keys |
+| `GROQ_API_KEY_*` | additional numbered Groq keys |
 | `GROQ_MODEL` | Groq model override (default `openai/gpt-oss-120b`) |
+| `GROQ_EDITOR_MODEL` | optional editor model override (defaults to `GROQ_MODEL`) |
+| `GROQ_EDITOR_REASONING_EFFORT` | Editor reasoning effort (default `medium`) |
+| `GROQ_EDITOR_TIMEOUT_SECONDS` | Editor request timeout seconds (default `90`) |
+| `GROQ_LIGHT_REASONING_EFFORT` | Headline/classification reasoning effort (default `low`) |
+| `GROQ_MAX_ATTEMPTS` | Groq transient retry attempts (default `2`) |
+| `GROQ_TIMEOUT_SECONDS` | Groq client timeout seconds for light calls (default `30`) |
+| `GROQ_SUMMARIZATION_MAX_CHARS` | Headline input truncation (default `1500`) |
+| `GROQ_CLASSIFY_MAX_CHARS` | Classification input truncation (default `2000`) |
+| `PROCESS_LOCK_STALE_SECONDS` | Stale per-source publish lock age (default `1800`) |
 | `SUPABASE_URL` | image upload |
 | `SUPABASE_KEY` | image upload |
 | `FIREBASE_CREDENTIALS_PATH` | Firebase service account JSON |
@@ -841,8 +907,11 @@ const BASE_URL = "http://127.0.0.1:8000";
 
 - `editorInputHash` = hash of the new content
 - `manualEditedAt` = current time
+- `title` = trimmed value when the client sends it (omitted → existing title kept)
 
 This prevents the worker from overwriting the manual edit with an older AI result. The item keeps its current `editorDecision`.
+
+The editor-panel **Title** field is saved with the item and used directly as Firestore `summarizedText` when published. Clearing the title stores `""`, so publish-time falls back to deterministic `extract_title()`, then Groq summarization if still empty.
 
 ---
 
@@ -855,7 +924,10 @@ This prevents the worker from overwriting the manual edit with an older AI resul
 | Worker exits immediately | `auto_worker.lock` exists | Confirm no worker is running, then delete the lock |
 | AI edits never appear | Policy changed but worker not restarted | Restart the worker |
 | Items stay `New` | Prefilter/editor not reached, or max items per cycle reached | Check `auto_worker_status.json` and audit log |
-| Gemini errors | Missing keys, quota, or cooldown | Check `.env`, key rotation logs, wait for cooldown |
+| Gemini errors / timeouts | Missing keys, quota, cooldown, 503 high demand, or slow request (translation) | Check `.env` and retry logs; raise `GEMINI_TIMEOUT_MS`/`GEMINI_MAX_ATTEMPTS` if needed; transient errors retry with exponential backoff; wait for rate-limit cooldown |
+| Groq editor errors / rate limits | All Groq keys cooling down or invalid JSON | Check `.env` key list and retry logs; keys rotate automatically on 429; failed items back off and stop after `max_editor_attempts` |
+| Item stuck in review with `editorExhausted` | Editor failed `max_editor_attempts` times | Fix the cause, clear `editorExhausted`/`editorAttempts`/`editorError` on the item to retry |
+| Publish reports failure while another process is publishing | Per-`sourceKey` process lock held | Wait for the active process; worker retries after `retry_failed_process_after_seconds` |
 | Duplicate publishes | Older items without `sourceKey` | Idempotency only works when `sourceKey` is present |
 | Title is wrong | Heuristic picked a short opening line | Tune `TITLE_MIN_CHARS` / `TITLE_MAX_CHARS` in `Scrapper.py` |
 | Paragraphs too short/long | Character threshold | Tune `PARAGRAPH_MIN_CHARS` in `Scrapper.py` |
@@ -874,7 +946,14 @@ This prevents the worker from overwriting the manual edit with an older AI resul
   - `policy.py`
   - `firebase_client.py`
   - `translator.py`
+  - `groq_client.py`
+  - `backfill_translations.py`
 - `npm run build` in `Interface/`.
+- Mocked unit checks passed for:
+  - Groq multi-key 429 rotation/cooldown + input truncation
+  - Groq editor call options (model, JSON mode, medium reasoning, no token cap)
+  - Process single translation after detection, early `post_exists` skip, process lock, title fallback without summarization
+  - auto_worker duplicate skip before LLM, failure backoff, exhaustion after 3 attempts
 - Title extraction tested against:
   - `Analysis:` prefix
   - `Daily Brief:` prefix
@@ -893,8 +972,10 @@ No live end-to-end publish was run during development because it would call Tele
 
 - **Policy is loaded once.** Restart the worker after editing `policy.yaml`.
 - **Worker write window.** The worker reads `unprocessed.json` at the start of a cycle and writes it at the end. A manual edit or queue change made during that window can be overwritten by the cycle’s write. Avoid editing while a cycle is actively processing.
-- **Existing items lack `title`.** Only newly scraped items get deterministic titles; older items still use AI headline generation.
+- **Existing items may lack `title`.** Publish time now runs deterministic `extract_title(originalContent, content)` as a fallback before Groq summarization, so some older items avoid the headline call too; items with no detectable title still use Groq.
 - **Review mode keeps drops.** `drop` items remain in `unprocessed.json` and appear in All Scraped under the Dropped filter until auto mode moves them.
+- **Groq free-tier rate limits.** With multiple keys configured, the client rotates on 429/quota errors and cools each key down; with a single key, a rate-limited item waits for the next retry cycle.
+- **Translations are one call per publish.** Language is normalized/detected locally before translation; unknown languages no longer trigger both directions.
 - **Title heuristics are heuristics.** Tune `TITLE_MIN_CHARS` / `TITLE_MAX_CHARS` if short opening sentences are being mistaken for titles.
 - **`summarizedText` language.** It uses the extracted title as-is (original language) or the Groq headline when no title exists.
 - **`backfill_translations.py`** is a separate utility and should be tested independently before running against production Firestore.

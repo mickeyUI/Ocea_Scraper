@@ -54,7 +54,8 @@ VALID_CATEGORIES = [
 class UnprocessedData(BaseModel):
     id: int
     content: str
-    title: str = ""
+    originalContent: str = ""
+    title: Optional[str] = None
     language: str = ""
     image: str = ""
     source: str = ""
@@ -130,21 +131,27 @@ async def EditUnprocessed(data: UnprocessedData):
     current_data = await _read_json_list(JSON_FILE_PATH)
     updated = False
 
+    def apply_edit(unprocessed):
+        unprocessed.update(
+            {
+                "id": data.id,
+                "content": data.content,
+                "language": data.language,
+                "image": data.image,
+                "source": data.source,
+                "scrapedAt": data.scrapedAt,
+                "postedAt": data.postedAt,
+                "editorInputHash": hashlib.sha256((data.content or "").encode("utf-8")).hexdigest()[:24],
+                "manualEditedAt": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        # Only overwrite title when the client sent it, so older clients keep existing titles.
+        if data.title is not None:
+            unprocessed["title"] = data.title.strip()
+
     for unprocessed in current_data:
         if str(unprocessed.get("id")) == str(data.id) and str(unprocessed.get("source", "")) == str(data.source):
-            unprocessed.update(
-                {
-                    "id": data.id,
-                    "content": data.content,
-                    "language": data.language,
-                    "image": data.image,
-                    "source": data.source,
-                    "scrapedAt": data.scrapedAt,
-                    "postedAt": data.postedAt,
-                    "editorInputHash": hashlib.sha256((data.content or "").encode("utf-8")).hexdigest()[:24],
-                    "manualEditedAt": datetime.now(timezone.utc).isoformat(),
-                }
-            )
+            apply_edit(unprocessed)
             updated = True
             break
 
@@ -152,19 +159,7 @@ async def EditUnprocessed(data: UnprocessedData):
         # fallback match by id only for older records
         for unprocessed in current_data:
             if str(unprocessed.get("id")) == str(data.id):
-                unprocessed.update(
-                    {
-                        "id": data.id,
-                        "content": data.content,
-                        "language": data.language,
-                        "image": data.image,
-                        "source": data.source,
-                        "scrapedAt": data.scrapedAt,
-                        "postedAt": data.postedAt,
-                        "editorInputHash": hashlib.sha256((data.content or "").encode("utf-8")).hexdigest()[:24],
-                        "manualEditedAt": datetime.now(timezone.utc).isoformat(),
-                    }
-                )
+                apply_edit(unprocessed)
                 updated = True
                 break
 

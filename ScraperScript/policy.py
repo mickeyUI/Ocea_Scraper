@@ -27,14 +27,29 @@ DEFAULT_POLICY: dict[str, Any] = {
         "link_only",
     ],
     "always_review_content_types": ["job_listing", "market_price"],
+    "scoring": {
+        "ethiopia_relevance": {
+            # Non-Ethiopia posts are dropped unless they are exceptional.
+            "allow_exceptional_non_ethiopia": True,
+            "exceptional_non_ethiopia": {
+                "min_importance_for_ethiopians": 85,
+                "min_newsworthiness": 70,
+            },
+        },
+    },
     "thresholds": {
         "auto_publish": {
-            "min_newsworthiness": 70,
+            "min_newsworthiness": 65,
+            "min_importance_for_ethiopians": 65,
             "min_confidence": 0.75,
             "require_is_news": True,
         },
-        "review": {"min_newsworthiness": 45},
+        "review": {
+            "min_newsworthiness": 45,
+            "min_importance_for_ethiopians": 45,
+        },
         "drop_below_newsworthiness": 45,
+        "drop_below_importance_for_ethiopians": 35,
     },
     "review_rules": {
         "sensitive": False,
@@ -47,6 +62,8 @@ DEFAULT_POLICY: dict[str, Any] = {
         "max_items_per_cycle": 10,
         "max_auto_publishes_per_cycle": 5,
         "retry_failed_process_after_seconds": 300,
+        "max_editor_attempts": 3,
+        "editor_retry_backoff_seconds": 3600,
     },
     "worker": {"interval_seconds": 600},
 }
@@ -185,6 +202,9 @@ def decide(
     auto_cfg = thresholds.get("auto_publish", {}) or {}
     review_cfg = thresholds.get("review", {}) or {}
     review_rules = policy.get("review_rules", {}) or {}
+    scoring = policy.get("scoring", {}) or {}
+    eth_cfg = scoring.get("ethiopia_relevance", {}) or {}
+    exc_cfg = eth_cfg.get("exceptional_non_ethiopia", {}) or {}
 
     score = int(editor_result.get("newsworthiness") or 0)
     confidence = float(editor_result.get("confidence") or 0.0)
@@ -194,15 +214,44 @@ def decide(
     facts_changed = bool(editor_result.get("factsChanged"))
     incomplete_text = bool(editor_result.get("incompleteText"))
 
+    eth_rel = str(editor_result.get("ethiopiaRelevance") or "").strip().lower()
+    if eth_rel not in {"direct", "indirect", "none"}:
+        eth_rel = ""  # legacy result without Ethiopia fields
+
+    has_eth_importance = editor_result.get("importanceForEthiopians") is not None and bool(eth_rel)
+    eth_importance = (
+        int(editor_result.get("importanceForEthiopians") or 0)
+        if has_eth_importance
+        else score
+    )
+    eth_relevance_score = int(editor_result.get("ethiopiaRelevanceScore") or 0)
+
     drop_below = int(thresholds.get("drop_below_newsworthiness", 45) or 0)
+    drop_below_eth = int(thresholds.get("drop_below_importance_for_ethiopians", 35) or 0)
     review_min = int(review_cfg.get("min_newsworthiness", 45) or 0)
-    auto_min_score = int(auto_cfg.get("min_newsworthiness", 70) or 0)
+    review_min_eth = int(review_cfg.get("min_importance_for_ethiopians", review_min) or 0)
+    auto_min_score = int(auto_cfg.get("min_newsworthiness", 65) or 0)
+    auto_min_eth = int(auto_cfg.get("min_importance_for_ethiopians", auto_min_score) or 0)
     auto_min_conf = float(auto_cfg.get("min_confidence", 0.75) or 0.0)
     require_is_news = bool(auto_cfg.get("require_is_news", True))
 
     if score < drop_below:
         reasons.append(f"low_newsworthiness({score}<{drop_below})")
         return {"decision": "drop", "reasons": reasons}
+
+    if has_eth_importance and eth_importance < drop_below_eth:
+        reasons.append(
+            f"low_importance_for_ethiopians({eth_importance}<{drop_below_eth})"
+        )
+        return {"decision": "drop", "reasons": reasons}
+
+    non_ethiopia = eth_rel == "none"
+    exceptional_non_ethiopia = False
+    exceptional_min_eth = int(exc_cfg.get("min_importance_for_ethiopians", 85) or 0)
+    exceptional_min_score = int(exc_cfg.get("min_newsworthiness", 70) or 0)
+    if non_ethiopia and eth_cfg.get("allow_exceptional_non_ethiopia", True):
+        if eth_importance >= exceptional_min_eth and score >= exceptional_min_score:
+            exceptional_non_ethiopia = True
 
     review_flags: list[str] = []
     if requires_review and review_rules.get("requires_review_flag", True):
@@ -219,16 +268,53 @@ def decide(
     if confidence < auto_min_conf:
         review_flags.append(f"low_confidence({confidence:.2f}<{auto_min_conf:.2f})")
 
-    if score >= auto_min_score and not review_flags:
-        reasons.append(f"auto_publish(score={score},confidence={confidence:.2f})")
+    if non_ethiopia and not exceptional_non_ethiopia:
+        review_flags.append(
+            f"non_ethiopia_not_exceptional(importance={eth_importance}<{exceptional_min_eth}"
+            f",score={score}<{exceptional_min_score})"
+        )
+
+    if non_ethiopia and exceptional_non_ethiopia:
+        publish_score_needed = exceptional_min_score
+        publish_importance_needed = exceptional_min_eth
+    else:
+        publish_score_needed = auto_min_score
+        publish_importance_needed = auto_min_eth
+
+    if (
+        score >= publish_score_needed
+        and (not has_eth_importance or eth_importance >= publish_importance_needed)
+        and not review_flags
+    ):
+        if exceptional_non_ethiopia:
+            reasons.append(
+                f"exceptional_non_ethiopia(importance={eth_importance},score={score})"
+            )
+        reasons.append(
+            f"auto_publish(score={score},importance={eth_importance},"
+            f"ethiopia={eth_rel or 'legacy'},confidence={confidence:.2f})"
+        )
         return {"decision": "publish", "reasons": reasons}
 
-    if score >= review_min:
+    if score >= review_min and (not has_eth_importance or eth_importance >= review_min_eth):
         reasons.extend(review_flags)
-        if score < auto_min_score:
-            reasons.append(f"below_auto_threshold({score}<{auto_min_score})")
-        reasons.append(f"review(score={score},confidence={confidence:.2f})")
+        if eth_rel and eth_rel != "none":
+            reasons.append(
+                f"ethiopia_relevance({eth_rel},relevance_score={eth_relevance_score})"
+            )
+        if score < publish_score_needed:
+            reasons.append(f"below_auto_threshold({score}<{publish_score_needed})")
+        if has_eth_importance and eth_importance < publish_importance_needed:
+            reasons.append(
+                f"below_auto_importance({eth_importance}<{publish_importance_needed})"
+            )
+        reasons.append(
+            f"review(score={score},importance={eth_importance},confidence={confidence:.2f})"
+        )
         return {"decision": "review", "reasons": reasons}
 
-    reasons.append(f"below_review_threshold({score}<{review_min})")
+    reasons.append(
+        f"below_review_threshold(score={score}<{review_min},"
+        f"importance={eth_importance}<{review_min_eth})"
+    )
     return {"decision": "drop", "reasons": reasons}

@@ -13,6 +13,9 @@ ScraperScript/env/
 **/__pycache__/
 *.py[cod]
 
+# Runtime process locks
+ScraperScript/.process_locks/
+
 # =========================================================================
 # 4. Global System Files
 # =========================================================================

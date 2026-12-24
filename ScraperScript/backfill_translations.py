@@ -17,6 +17,9 @@ from firebase_admin import credentials, firestore
 script_dir = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(script_dir, ".env"))
 MODEL_ID = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+REQUEST_TIMEOUT_MS = max(10_000, int(os.getenv("GEMINI_TIMEOUT_MS", "600000")))
+REQUEST_TIMEOUT_SECONDS = REQUEST_TIMEOUT_MS / 1000.0
+TRANSLATION_THINKING_LEVEL = os.getenv("GEMINI_TRANSLATION_THINKING_LEVEL", "low")
 DEFAULT_PROGRESS_FILE = "translation_progress.json"
 POSTS_COLLECTION = "posts"
 
@@ -134,7 +137,8 @@ def get_genai_client() -> genai.Client:
     return genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            retry_options=types.HttpRetryOptions(attempts=1)
+            timeout=REQUEST_TIMEOUT_MS,
+            retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
 
@@ -208,7 +212,7 @@ def _call_gemini_with_retry(
     system_instruction: str,
     user_text: str,
     max_retries: int = 4,
-    timeout: float = 60.0,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> Any:
     last_exc: Exception | None = None
     for attempt in range(1, max_retries + 1):
@@ -217,7 +221,7 @@ def _call_gemini_with_retry(
                 model=MODEL_ID,
                 system_instruction=system_instruction,
                 input=user_text,
-                generation_config={"thinking_level": "medium"},
+                generation_config={"thinking_level": TRANSLATION_THINKING_LEVEL},
                 timeout=timeout,
             )
         except Exception as e:
@@ -252,7 +256,7 @@ def translate_text(
     client: genai.Client,
     text: str,
     target_lang: str,
-    timeout: float = 60.0,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> tuple[str, dict[str, Any] | None]:
     text = safe_text(text)
     if not text:
@@ -328,7 +332,7 @@ def main() -> int:
     parser.add_argument(
         "--gemini-timeout",
         type=float,
-        default=60.0,
+        default=REQUEST_TIMEOUT_SECONDS,
         help="Timeout in seconds for each Gemini request.",
     )
     parser.add_argument(

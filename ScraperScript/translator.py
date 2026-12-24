@@ -13,12 +13,25 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 logger = logging.getLogger(__name__)
 
-MODEL_ID = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
-MAX_ATTEMPTS = 2
-REQUEST_TIMEOUT_MS = 30_000
+MODEL_ID = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+MAX_ATTEMPTS = max(1, int(os.getenv("GEMINI_MAX_ATTEMPTS", "3")))
+REQUEST_TIMEOUT_MS = max(10_000, int(os.getenv("GEMINI_TIMEOUT_MS", "600000")))
+RETRY_BASE_BACKOFF_SECONDS = max(1.0, float(os.getenv("GEMINI_RETRY_BASE_BACKOFF_SECONDS", "5")))
+TRANSLATION_THINKING_LEVEL = os.getenv("GEMINI_TRANSLATION_THINKING_LEVEL", "low")
 DEFAULT_COOLDOWN_SECONDS = 60.0
 MAX_COOLDOWN_SECONDS = 24 * 60 * 60
 RETRYABLE_STATUS_CODES = {408, 500, 502, 503, 504}
+RETRYABLE_ERROR_CLASS_NAMES = {
+    "apitimeouterror",
+    "apiconnectionerror",
+    "apiwebsocketerror",
+    "internalservererror",
+    "serviceunavailableerror",
+    "timeouterror",
+    "connecterror",
+    "readtimeout",
+    "connecttimeout",
+}
 
 
 @dataclass
@@ -145,12 +158,15 @@ def _status_code(exc) -> int | None:
 
 def _is_rate_limit(exc) -> bool:
     message = str(exc).lower()
+    class_names = {cls.__name__.lower() for cls in type(exc).__mro__}
     return (
         _status_code(exc) == 429
+        or "ratelimiterror" in class_names
         or "too many requests" in message
         or "rate limit" in message
         or "rate_limit" in message
         or "resource exhausted" in message
+        or "resource_exhausted" in message
         or "quota" in message
     )
 
@@ -160,6 +176,9 @@ def _is_retryable(exc) -> bool:
         return False
     status = _status_code(exc)
     if status in RETRYABLE_STATUS_CODES:
+        return True
+    class_names = {cls.__name__.lower() for cls in type(exc).__mro__}
+    if class_names & RETRYABLE_ERROR_CLASS_NAMES:
         return True
     if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
         return True
@@ -171,9 +190,14 @@ def _is_retryable(exc) -> bool:
             "timed out",
             "temporarily unavailable",
             "service unavailable",
+            "service_unavailable",
+            "high demand",
+            "overloaded",
+            "try again later",
             "connection reset",
             "connection error",
             "deadline exceeded",
+            "internal server error",
         )
     )
 
@@ -214,7 +238,12 @@ def _parse_cooldown_seconds(exc) -> float:
     return DEFAULT_COOLDOWN_SECONDS
 
 
-def _generate_text(system_instruction: str, user_text: str) -> str:
+def _generate_text(
+    system_instruction: str,
+    user_text: str,
+    *,
+    thinking_level: str = "medium",
+) -> str:
     entries = _get_key_entries()
     excluded: set[int] = set()
     transient_attempts = 0
@@ -239,7 +268,7 @@ def _generate_text(system_instruction: str, user_text: str) -> str:
                 model=MODEL_ID,
                 system_instruction=system_instruction,
                 input=user_text,
-                generation_config={"thinking_level": "medium"},
+                generation_config={"thinking_level": thinking_level},
             )
             translated = _safe_text(getattr(interaction, "output_text", None))
             if translated:
@@ -265,13 +294,19 @@ def _generate_text(system_instruction: str, user_text: str) -> str:
         if transient_attempts >= MAX_ATTEMPTS:
             raise last_error if last_error is not None else RuntimeError("Gemini request failed")
 
-        delay = 1.5 * transient_attempts
+        # Keys with transient errors stay eligible: global rate limits are handled by
+        # cooldowns above, and model-level errors like 503 high demand affect all keys.
+        # _next_available_entry round-robins, so the retry rotates keys when multiple
+        # keys are configured and still uses up to MAX_ATTEMPTS even with only one key.
+        delay = RETRY_BASE_BACKOFF_SECONDS * (2 ** (transient_attempts - 1))
         logger.warning(
-            "Gemini request retryable failure on key %s (attempt %s/%s, status=%s); retrying in %.2fs: %s",
+            "Gemini request retryable failure on key %s (attempt %s/%s, status=%s, timeout=%sms, chars=%s); retrying in %.2fs: %s",
             entry.label,
             transient_attempts,
             MAX_ATTEMPTS,
             _status_code(last_error) if last_error is not None else "unknown",
+            REQUEST_TIMEOUT_MS,
+            len(user_text or ""),
             delay,
             last_error,
         )
@@ -290,6 +325,7 @@ def translate_to_english(amharic_text: str) -> str:
             "Preserve meaning and formatting. Return only the translated text."
         ),
         text,
+        thinking_level=TRANSLATION_THINKING_LEVEL,
     )
 
 
@@ -303,9 +339,19 @@ def translate_to_amharic(english_text: str) -> str:
             "Preserve meaning and formatting. Return only the translated text."
         ),
         text,
+        thinking_level=TRANSLATION_THINKING_LEVEL,
     )
 
 
-def generate_text(system_instruction: str, user_text: str) -> str:
+def generate_text(
+    system_instruction: str,
+    user_text: str,
+    *,
+    thinking_level: str = "medium",
+) -> str:
     """Public wrapper around the shared Gemini client/key-rotation helper."""
-    return _generate_text(system_instruction, user_text)
+    return _generate_text(
+        system_instruction,
+        user_text,
+        thinking_level=thinking_level,
+    )

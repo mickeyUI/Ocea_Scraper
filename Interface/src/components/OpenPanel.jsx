@@ -11,6 +11,7 @@ import {
 import { toast } from "sonner";
 
 export default function OpenPanel({ article, onClose, onSave }) {
+  const [title, setTitle] = useState(article.title || "");
   const [content, setContent] = useState(article.content || "");
   const [img, setImg] = useState(article.image || "");
   const [language, setLanguage] = useState(article.language);
@@ -38,6 +39,7 @@ export default function OpenPanel({ article, onClose, onSave }) {
     }
     onSave({
       id: id,
+      title: title.trim(),
       content: content,
       language: language,
       image: img,
@@ -129,7 +131,8 @@ export default function OpenPanel({ article, onClose, onSave }) {
 
               <input
                 type="text"
-                defaultValue={article.title || ""}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
                 className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-zinc-600"
                 placeholder="Article title"
               />

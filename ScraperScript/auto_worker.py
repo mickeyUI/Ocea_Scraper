@@ -29,6 +29,8 @@ AUDIT_PATH = os.path.join(SCRIPT_DIR, "editor_audit.jsonl")
 DROPPED_PATH = os.path.join(SCRIPT_DIR, "dropped.json")
 STATUS_PATH = os.path.join(SCRIPT_DIR, "auto_worker_status.json")
 LOCK_PATH = os.path.join(SCRIPT_DIR, "auto_worker.lock")
+# Bump when the editor rubric/output schema changes so existing items get re-analyzed.
+EDITOR_SCHEMA_VERSION = 2
 
 
 def utc_now() -> datetime:
@@ -139,6 +141,9 @@ def fallback_prefilter_result(content: str, language_hint: str = "") -> dict[str
         "importance": 2,
         "isBreaking": False,
         "isNews": False,
+        "ethiopiaRelevance": "",
+        "ethiopiaRelevanceScore": 0,
+        "importanceForEthiopians": 0,
         "newsworthiness": 0,
         "confidence": 0.0,
         "sensitive": False,
@@ -155,6 +160,7 @@ def make_process_input(item: dict[str, Any]) -> SimpleNamespace:
     return SimpleNamespace(
         id=item.get("id"),
         content=item.get("content") or "",
+        originalContent=item.get("originalContent") or "",
         title=item.get("title") or "",
         language=item.get("language") or "",
         image=item.get("image") or "",
@@ -219,6 +225,8 @@ async def run_cycle(
     max_items = int(limits.get("max_items_per_cycle", 10) or 10)
     max_publishes = int(limits.get("max_auto_publishes_per_cycle", 5) or 5)
     retry_after = int(limits.get("retry_failed_process_after_seconds", 300) or 300)
+    max_editor_attempts = max(1, int(limits.get("max_editor_attempts", 3) or 3))
+    editor_retry_base = max(0, int(limits.get("editor_retry_backoff_seconds", 3600) or 0))
     window_hours = int((policy.get("prefilters", {}) or {}).get("duplicate_window_hours", 48) or 48)
     window_seconds = window_hours * 3600
     now_epoch = time.time()
@@ -243,20 +251,45 @@ async def run_cycle(
             continue
 
         input_hash = text_hash(content)
-        if item.get("editorInputHash") == input_hash and item.get("editorProcessedAt"):
+        if (
+            item.get("editorInputHash") == input_hash
+            and item.get("editorProcessedAt")
+            and int(item.get("editorSchemaVersion") or 1) >= EDITOR_SCHEMA_VERSION
+        ):
             seen_keys.add(key)
             continue
+
+        previous_editor_attempts = int(item.get("editorAttempts") or 0)
+        if item.get("editorError") and previous_editor_attempts >= max_editor_attempts:
+            seen_keys.add(key)
+            continue
+
+        if previous_editor_attempts > 0 and editor_retry_base > 0:
+            last_error_at = parse_iso(str(item.get("editorLastErrorAt") or ""))
+            if last_error_at is not None:
+                elapsed = (utc_now() - last_error_at).total_seconds()
+                backoff = editor_retry_base * (2 ** max(0, previous_editor_attempts - 1))
+                if elapsed < backoff:
+                    seen_keys.add(key)
+                    continue
 
         if editor_calls >= max_items:
             break
 
         language_hint = str(item.get("language") or "").strip()
         prefilter_reasons = prefilter(content, policy)
+        fp = fingerprint(content)
+        duplicate = bool(fp and any(other_key != key for other_key in known_fps.get(fp, set())))
         editor_result: dict[str, Any]
-        duplicate = False
+        ai_skipped = False
 
         if prefilter_reasons:
             editor_result = fallback_prefilter_result(content, language_hint)
+        elif duplicate:
+            # Skip the LLM entirely for recent duplicates; policy still records the drop.
+            editor_result = fallback_prefilter_result(content, language_hint)
+            editor_result["reasons"] = ["duplicate_skipped"]
+            ai_skipped = True
         else:
             editor_calls += 1
             try:
@@ -267,10 +300,6 @@ async def run_cycle(
                 editor_result = fallback_result(content, language_hint, exc)
                 if not isinstance(editor_result, dict):
                     editor_result = fallback_result(content, language_hint, RuntimeError(str(exc)))
-
-            fp = fingerprint(content)
-            if fp and any(other_key != key for other_key in known_fps.get(fp, set())):
-                duplicate = True
 
         decision = decide(
             policy,
@@ -289,7 +318,7 @@ async def run_cycle(
         item["editorOriginalHash"] = text_hash(original_content)
 
         # Apply AI edit only when the editor actually ran successfully.
-        if not prefilter_reasons and not editor_result.get("editorError"):
+        if not prefilter_reasons and not duplicate and not editor_result.get("editorError"):
             item["content"] = edited_text
             if editor_result.get("language") in {"En", "Amh"}:
                 item["language"] = editor_result["language"]
@@ -299,6 +328,9 @@ async def run_cycle(
         item["editorDecision"] = decision_name
         item["editorReasons"] = reasons
         item["editorScore"] = editor_result.get("newsworthiness")
+        item["editorEthiopiaRelevance"] = editor_result.get("ethiopiaRelevance") or ""
+        item["editorEthiopiaRelevanceScore"] = editor_result.get("ethiopiaRelevanceScore")
+        item["editorImportanceForEthiopians"] = editor_result.get("importanceForEthiopians")
         item["editorConfidence"] = editor_result.get("confidence")
         item["editorContentType"] = editor_result.get("contentType")
         item["editorCategory"] = editor_result.get("category")
@@ -306,22 +338,29 @@ async def run_cycle(
         item["editorIsBreaking"] = bool(editor_result.get("isBreaking"))
         item["editorSummary"] = editor_result.get("editSummary") or ""
         item["editorMode"] = mode
-        item["editorModel"] = editor_result.get("model") or "gemini"
+        item["editorModel"] = "" if (prefilter_reasons or ai_skipped) else (editor_result.get("model") or "groq")
 
         editor_failed = bool(editor_result.get("editorError"))
         if editor_failed:
-            # Do not mark as editor-processed; retry AI editing next cycle.
+            # Do not mark as editor-processed; retry with exponential backoff, then stop.
             item["editorError"] = editor_result["editorError"]
             item["editorLastErrorAt"] = now_iso
+            item["editorAttempts"] = previous_editor_attempts + 1
             item.pop("editorProcessedAt", None)
             item["editorInputHash"] = text_hash(str(item.get("content") or ""))
+            if item["editorAttempts"] >= max_editor_attempts:
+                item["editorExhausted"] = True
+                print(f"[editor] {key} reached max attempts ({max_editor_attempts}); leaving for review")
         else:
             item.pop("editorError", None)
+            item.pop("editorAttempts", None)
+            item.pop("editorExhausted", None)
             item["editorProcessedAt"] = now_iso
             item["editorInputHash"] = text_hash(str(item.get("content") or ""))
+            item["editorSchemaVersion"] = EDITOR_SCHEMA_VERSION
 
         original_fp = fingerprint(original_content)
-        if not editor_failed:
+        if not editor_failed and not duplicate:
             append_audit(
                 {
                     "time": now_iso,
@@ -332,6 +371,9 @@ async def run_cycle(
                     "decision": decision_name,
                     "reasons": reasons,
                     "score": editor_result.get("newsworthiness"),
+                    "ethiopiaRelevance": editor_result.get("ethiopiaRelevance") or "",
+                    "ethiopiaRelevanceScore": editor_result.get("ethiopiaRelevanceScore"),
+                    "importanceForEthiopians": editor_result.get("importanceForEthiopians"),
                     "confidence": editor_result.get("confidence"),
                     "contentType": editor_result.get("contentType"),
                     "category": editor_result.get("category"),
@@ -351,6 +393,8 @@ async def run_cycle(
         print(
             f"[edit] {key} decision={decision_name} "
             f"score={editor_result.get('newsworthiness')} "
+            f"ethiopia={editor_result.get('ethiopiaRelevance') or 'legacy'} "
+            f"for_eth={editor_result.get('importanceForEthiopians')} "
             f"conf={editor_result.get('confidence')} type={editor_result.get('contentType')}"
         )
 

@@ -34,6 +34,18 @@ def getTodaysPosts():
     return articles
 
 
+def post_exists(source_key: str):
+    """Return the Firestore doc id if this source message was already published."""
+    key = str(source_key or "").strip()
+    if not key:
+        return None
+    doc_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    doc_ref = db.collection("posts").document(doc_id)
+    if doc_ref.get().exists:
+        return doc_ref.id
+    return None
+
+
 def save_post(post_data: dict):
     source_key = str(post_data.get("sourceKey") or "").strip()
     if source_key:
