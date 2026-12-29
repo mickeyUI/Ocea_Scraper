@@ -2,6 +2,69 @@
 
 `auto_worker.py` is the orchestration worker for the scraping and publishing pipeline. It coordinates Telegram scraping, editorial analysis, policy decisions, publishing, retries, and worker status/audit records.
 
+## How to start the auto worker
+
+### 1. Prerequisites
+
+From the repository root, install the Python dependencies (skip if already installed):
+
+```powershell
+cd ScraperScript
+pip install -r requirements.txt
+```
+
+Make sure `ScraperScript/.env` is configured before starting the worker:
+
+- **Telegram scraping:** `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE`, `SESSION_STRING`
+- **Editorial pass / classification (Groq):** `GROQ_API_KEY` (or `GROQ_API_KEYS` / `GROQ_API_KEY_*`)
+- **Translations:** `OPENROUTER_API_KEY` (default provider, `google/gemma-4-31b-it`); `GEMINI_API_KEY` is optional and used as fallback
+- **Storage:** `FIREBASE_CREDENTIALS_PATH`, `SUPABASE_URL`, `SUPABASE_KEY`
+
+The worker reads `ScraperScript/policy.yaml` by default. Note that `mode: review` (the default in `policy.yaml`) analyzes and records decisions without auto-publishing; set `mode: auto` to let the worker publish/drop automatically.
+
+### 2. Start the worker
+
+Run the worker from `ScraperScript/` in a dedicated terminal:
+
+```powershell
+cd ScraperScript
+python auto_worker.py --loop
+```
+
+The script changes its own working directory to `ScraperScript/`, so running it from the repository root works too:
+
+```powershell
+python ScraperScript\auto_worker.py --loop
+```
+
+Expected startup output:
+
+```text
+[start] loop mode=review interval=600s policy=policy.yaml
+```
+
+### 3. Verify it is running
+
+- The terminal prints cycle output and `[wait] sleeping <interval>s` between cycles.
+- `ScraperScript/auto_worker_status.json` is updated after each cycle (`running`, `pid`, `lastCycle`).
+- If the API is running (`uvicorn main:app --reload --port 8000` in `ScraperScript/`), check `GET /auto/status` or the dashboard.
+
+### 4. Stop the worker
+
+Press `Ctrl+C` in the worker terminal. The worker releases `ScraperScript/auto_worker.lock` on shutdown. If a previous run crashed and left the lock behind, delete `ScraperScript/auto_worker.lock` **only after confirming no worker process is still running**.
+
+### Command-line options
+
+| Command | Behavior |
+|---|---|
+| `python auto_worker.py` | Run one cycle and exit |
+| `python auto_worker.py --loop` | Run continuously, sleeping for the policy interval (default `600`s) between cycles |
+| `python auto_worker.py --loop --interval 300` | Loop with a custom interval in seconds |
+| `python auto_worker.py --skip-scrape` | Analyze/process existing items in `unprocessed.json` without calling Telegram |
+| `python auto_worker.py --loop --policy path\to\policy.yaml` | Use a custom policy file |
+
+The policy file is loaded once at startup — restart the worker after editing `policy.yaml`.
+
 ## High-level flow
 
 ```mermaid
