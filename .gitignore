@@ -16,6 +16,8 @@ ScraperScript/env/
 # Runtime process locks
 ScraperScript/.process_locks/
 
+
+ScraperScript/unprocessed.json
 # =========================================================================
 # 4. Global System Files
 # =========================================================================
