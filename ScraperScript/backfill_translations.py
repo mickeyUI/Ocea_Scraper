@@ -1,31 +1,26 @@
 import argparse
 import json
 import os
-import random
 import sys
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 from google.api_core.exceptions import DeadlineExceeded
 import firebase_admin
 from firebase_admin import credentials, firestore
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(script_dir, ".env"))
-MODEL_ID = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
-REQUEST_TIMEOUT_MS = max(10_000, int(os.getenv("GEMINI_TIMEOUT_MS", "600000")))
-REQUEST_TIMEOUT_SECONDS = REQUEST_TIMEOUT_MS / 1000.0
-TRANSLATION_THINKING_LEVEL = os.getenv("GEMINI_TRANSLATION_THINKING_LEVEL", "low")
 DEFAULT_PROGRESS_FILE = "translation_progress.json"
 POSTS_COLLECTION = "posts"
 
+from translator import generate_text_with_metadata, get_provider_chain  # noqa: E402
+
 
 class QuotaExhaustedError(RuntimeError):
-    """Raised when Gemini quota/rate limit is exhausted and the run should stop."""
+    """Raised when provider quota/rate limit is exhausted and the run should stop."""
 
 
 def utc_now_iso() -> str:
@@ -72,7 +67,7 @@ def save_progress(path: str, progress: dict[str, Any]) -> None:
 
 
 def is_quota_error(exc: Exception) -> bool:
-    """Return True for Gemini quota/rate/token exhaustion errors."""
+    """Return True for provider quota/rate/token exhaustion errors."""
     if isinstance(exc, QuotaExhaustedError):
         return True
 
@@ -97,6 +92,7 @@ def is_quota_error(exc: Exception) -> bool:
             "resource exhausted",
             "resource_exhausted",
             "rate limit",
+            "rate-limited",
             "ratelimit",
             "too many requests",
             "quota exceeded",
@@ -130,19 +126,6 @@ def is_quota_error(exc: Exception) -> bool:
     return False
 
 
-def get_genai_client() -> genai.Client:
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise EnvironmentError("Missing GEMINI_API_KEY environment variable")
-    return genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(
-            timeout=REQUEST_TIMEOUT_MS,
-            retry_options=types.HttpRetryOptions(attempts=1),
-        ),
-    )
-
-
 def init_firestore():
     if not firebase_admin._apps:
         cred_path = os.getenv("FIREBASE_CREDENTIALS_PATH")
@@ -172,91 +155,10 @@ def detect_language(text: str) -> str:
     return "En"
 
 
-def extract_usage(interaction: Any) -> dict[str, Any] | None:
-    usage = getattr(interaction, "usage", None)
-    if usage is None:
-        return None
-
-    result: dict[str, Any] = {}
-    for key in [
-        "input_tokens",
-        "output_tokens",
-        "total_tokens",
-        "prompt_token_count",
-        "candidates_token_count",
-        "total_token_count",
-    ]:
-        val = getattr(usage, key, None)
-        if val is not None:
-            result[key] = val
-
-    if result:
-        return result
-
-    # Try dict-like usage payloads
-    if isinstance(usage, dict):
-        return usage
-
-    try:
-        raw = usage.__dict__
-        if isinstance(raw, dict) and raw:
-            return {k: v for k, v in raw.items() if not k.startswith("_")}
-    except Exception:
-        pass
-    return None
-
-
-def _call_gemini_with_retry(
-    client: genai.Client,
-    *,
-    system_instruction: str,
-    user_text: str,
-    max_retries: int = 4,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
-) -> Any:
-    last_exc: Exception | None = None
-    for attempt in range(1, max_retries + 1):
-        try:
-            return client.interactions.create(
-                model=MODEL_ID,
-                system_instruction=system_instruction,
-                input=user_text,
-                generation_config={"thinking_level": TRANSLATION_THINKING_LEVEL},
-                timeout=timeout,
-            )
-        except Exception as e:
-            last_exc = e
-            if is_quota_error(e):
-                raise QuotaExhaustedError(str(e)) from e
-
-            status = getattr(e, "code", None) or getattr(e, "status_code", None)
-            msg = str(e).lower()
-            transient = (
-                status in {500, 502, 503, 504, "500", "502", "503", "504"}
-                or "timeout" in msg
-                or "temporarily unavailable" in msg
-                or "connection" in msg
-                or "internal" in msg
-                or "deadline exceeded" in msg
-                or "unavailable" in msg
-            )
-            if transient and attempt < max_retries:
-                sleep_s = min((2 ** attempt) + random.random(), 20)
-                print(f"  [retry] transient error (attempt {attempt}/{max_retries}): {e}. sleeping {sleep_s:.1f}s")
-                time.sleep(sleep_s)
-                continue
-            raise
-
-    if last_exc:
-        raise last_exc
-    raise RuntimeError("Gemini call failed without exception")
-
-
 def translate_text(
-    client: genai.Client,
     text: str,
     target_lang: str,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    timeout: float | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     text = safe_text(text)
     if not text:
@@ -275,17 +177,19 @@ def translate_text(
     else:
         raise ValueError(f"Unsupported target language: {target_lang}")
 
-    interaction = _call_gemini_with_retry(
-        client,
-        system_instruction=system_instruction,
-        user_text=text,
-        timeout=timeout,
-    )
-    translated = safe_text(getattr(interaction, "output_text", None))
-    usage = extract_usage(interaction)
+    try:
+        translated, info = generate_text_with_metadata(
+            system_instruction,
+            text,
+            timeout_seconds=timeout,
+        )
+    except Exception as e:
+        if is_quota_error(e):
+            raise QuotaExhaustedError(str(e)) from e
+        raise
     if not translated:
-        raise RuntimeError("Gemini returned empty translation")
-    return translated, usage
+        raise RuntimeError("Translation provider returned empty translation")
+    return translated, info
 
 
 def pick_source_text(data: dict[str, Any], lang_hint: str = "") -> str:
@@ -315,7 +219,9 @@ def has_required_firestore_fields(data: dict[str, Any]) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Backfill/retranslate Firestore posts using Gemini.")
+    parser = argparse.ArgumentParser(
+        description="Backfill/retranslate Firestore posts using the configured translation provider."
+    )
     parser.add_argument("--progress-file", default=DEFAULT_PROGRESS_FILE, help="Path to progress JSON file.")
     parser.add_argument("--limit", type=int, default=0, help="Optional max number of posts to process this run (0 = no limit).")
     parser.add_argument(
@@ -331,9 +237,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--gemini-timeout",
+        "--timeout",
+        dest="gemini_timeout",
         type=float,
-        default=REQUEST_TIMEOUT_SECONDS,
-        help="Timeout in seconds for each Gemini request.",
+        default=None,
+        help="Timeout in seconds for each translation request (default: provider env timeout).",
     )
     parser.add_argument(
         "--firestore-timeout",
@@ -353,8 +261,8 @@ def main() -> int:
 
     print(f"[init] progress_file={progress_path}")
     print(f"[init] already_processed={len(processed_ids)} last_successful_id={progress.get('last_successful_id')}")
+    print(f"[init] translation_providers={','.join(get_provider_chain())}")
 
-    client = get_genai_client()
     db = init_firestore()
 
     posts_ref = db.collection(args.collection)
@@ -411,34 +319,38 @@ def main() -> int:
                     "originalLanguage": lang,
                 }
                 usage_info: dict[str, Any] = {}
+                model_used = ""
 
                 if lang == "Amh":
                     # Amharic source -> regenerate English.
                     am_text = source_text
-                    print("  [calling Gemini] Amh->En", flush=True)
-                    en_text, usage_en = translate_text(
-                        client, am_text, "En", timeout=args.gemini_timeout
+                    print("  [calling translator] Amh->En", flush=True)
+                    en_text, info_en = translate_text(
+                        am_text, "En", timeout=args.gemini_timeout
                     )
                     updates["textAm"] = am_text
                     updates["textEn"] = en_text
-                    if usage_en:
-                        usage_info["translate_to_english"] = usage_en
+                    if info_en:
+                        usage_info["translate_to_english"] = info_en
+                        model_used = str(info_en.get("model") or "")
                     print(f"  [ok] translated Amh->En (en_chars={len(en_text)})")
                 else:
                     # English source (or unknown treated as English by heuristic) -> regenerate Amharic.
                     en_text = source_text
-                    print("  [calling Gemini] En->Amh", flush=True)
-                    am_text, usage_am = translate_text(
-                        client, en_text, "Amh", timeout=args.gemini_timeout
+                    print("  [calling translator] En->Amh", flush=True)
+                    am_text, info_am = translate_text(
+                        en_text, "Amh", timeout=args.gemini_timeout
                     )
                     updates["textEn"] = en_text
                     updates["textAm"] = am_text
-                    if usage_am:
-                        usage_info["translate_to_amharic"] = usage_am
+                    if info_am:
+                        usage_info["translate_to_amharic"] = info_am
+                        model_used = str(info_am.get("model") or "")
                     print(f"  [ok] translated En->Amh (am_chars={len(am_text)})")
 
                 updates["retranslatedAt"] = utc_now_iso()
-                updates["retranslationModel"] = MODEL_ID
+                if model_used:
+                    updates["retranslationModel"] = model_used
                 if usage_info:
                     updates["retranslationUsage"] = usage_info
 

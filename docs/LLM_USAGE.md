@@ -1,10 +1,10 @@
 # LLM Usage & Token Estimates
 
-This document lists every place in the pipeline that calls an LLM, which provider it uses (Gemini or Groq), when the call fires, and the estimated token usage per call.
+This document lists every place in the pipeline that calls an LLM, which provider it uses (OpenRouter/Gemini or Groq), when the call fires, and the estimated token usage per call.
 
 > Estimates are approximate and based on the code as of December 2026. Update this file if prompts, models, or thresholds change.
 >
-> **Current split:** Groq handles the **editorial pass**, headline generation, and fallback classification. Gemini handles **translations only**.
+> **Current split:** Groq handles the **editorial pass**, headline generation, and fallback classification. OpenRouter (`google/gemma-4-31b-it`) handles **translations**, with Gemini as the fallback translation provider.
 
 ---
 
@@ -36,26 +36,29 @@ Notes:
 
 ---
 
-## 3. Gemini jobs (translations only)
+## 3. Translation jobs (OpenRouter primary, Gemini fallback)
 
 | # | Job | Code | Trigger | Input / call | Output / call | Typical total |
 |---|---|---|---|---|---|---|
 | 1 | **Translate Amharic → English** | `Process.translate_to_english()` | Publishing an item detected as `Amh` | ~35 tokens system + article: ~785 | English text ~115 | **~900** |
 | 2 | **Translate English → Amharic** | `Process.translate_to_amharic()` | Publishing an item detected as `En` | ~35 system + English article: ~223 | Amharic text ~750–900 | **~1.0k** |
-| 3 | **Backfill translations** | `backfill_translations.py` → `_call_gemini_with_retry()` | Manual utility only (one direction per post) | Same as #1/#2 per post | Same as #1/#2 | **~0.9k–1.0k per post** |
+| 3 | **Backfill translations** | `backfill_translations.py` → `translate_text()` → `translator.generate_text_with_metadata()` | Manual utility only (one direction per post) | Same as #1/#2 per post | Same as #1/#2 | **~0.9k–1.0k per post** |
 
 Notes:
 
 - **Exactly one translation per publish.** `Process` normalizes/detects language locally (Ethiopic vs Latin script) before translating; unknown/missing language no longer triggers both directions.
-- All Gemini calls use the shared client in `translator.py`, key rotation (`GEMINI_API_KEY*`), per-key cooldowns, and `gemini-4-hydrogen` by default (`GEMINI_MODEL`).
-- Translations use `thinking_level: low`, `GEMINI_TIMEOUT_MS` (default `600000` = 10 min), and up to `GEMINI_MAX_ATTEMPTS` (default 3) with `GEMINI_RETRY_BASE_BACKOFF_SECONDS` (default 5s, doubling). Transient 503/timeouts rotate keys across all attempts instead of excluding keys after a failure.
-- Backfill retries up to **4 attempts** and now uses the translation thinking level (default `low`).
+- All translation calls go through `translator.py` (`translate_to_english`, `translate_to_amharic`, `generate_text`, `generate_text_with_metadata`), which handles provider selection, key rotation, per-key cooldowns, retries, and usage metadata.
+- **Provider selection (`TRANSLATION_PROVIDER`, default `auto`):** `auto` tries OpenRouter when an `OPENROUTER_API_KEY*` key is configured, otherwise Gemini. Explicit `openrouter` or `gemini` chooses the primary provider. With `TRANSLATION_FALLBACK` enabled (default `1`), the other configured provider is tried if the primary fails; a failing provider is then skipped for `TRANSLATION_PROVIDER_FAILURE_COOLDOWN_SECONDS` (default 60s).
+- **OpenRouter:** `OPENROUTER_MODEL` (default `google/gemma-4-31b-it`), `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`), `OPENROUTER_TIMEOUT_MS` (default `120000` = 2 min), `OPENROUTER_MAX_ATTEMPTS` (default 3), multi-key rotation via `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `OPENROUTER_API_KEY_*` (legacy `OPEN_ROUTER_*` names also accepted). OpenRouter error logs include the upstream provider name from the error payload. Observed cost for `google/gemma-4-31b-it` translation calls is ~$0.00001–0.00003 per call (the `:free` variant is frequently rate-limited upstream and is not used by default).
+- **Gemini fallback:** `GEMINI_MODEL` (default `gemini-3.8-flash`), `GEMINI_TIMEOUT_MS` (default `600000` = 10 min), `GEMINI_MAX_ATTEMPTS` (default 3), `GEMINI_RETRY_BASE_BACKOFF_SECONDS` (default 5s, doubling), `GEMINI_TRANSLATION_THINKING_LEVEL` (default `low`), key rotation via `GEMINI_API_KEY*`.
+- Transient failures (503 high demand, timeouts, connection errors) retry up to the provider's max attempts across keys via round-robin instead of excluding keys after one failure. Rate-limit/quota errors cool the key down and rotate immediately.
+- Shared backoff base: `GEMINI_RETRY_BASE_BACKOFF_SECONDS` (default 5s, doubling per attempt) is used for both providers.
 
 ---
 
 ## 4. Calls per article
 
-| Path | Gemini calls | Groq calls |
+| Path | Translation calls | Groq calls |
 |---|---|---|
 | **Auto worker analysis** (per new item) | 0 | 1 editor |
 | **Duplicate / prefiltered item** | 0 | 0 |
@@ -67,7 +70,7 @@ Notes:
 | **Already-published `sourceKey`** | 0 (skipped by `post_exists`) | 0 |
 | **Backfill utility** | 1 translation per post | 0 |
 
-So a normal fully-analyzed English article is roughly **~1k Gemini tokens + ~1.7k–2.8k Groq tokens** (editor + translation). An Amharic article is roughly **~1k Gemini (Amh→En) + editor Groq tokens**.
+So a normal fully-analyzed English article is roughly **~1k translation tokens + ~1.7k–2.8k Groq tokens** (editor + translation). An Amharic article is roughly **~1k translation (Amh→En) + editor Groq tokens**.
 
 ---
 
@@ -78,7 +81,7 @@ Per **100 typical English articles** (assuming ~60% have an extracted title):
 | Job | Provider | Calls | Tokens |
 |---|---|---|---|
 | Editor pass | Groq | 100 | ~190k |
-| Translation | Gemini | 100 | ~100k |
+| Translation | OpenRouter (`google/gemma-4-31b-it`; Gemini fallback) | 100 | ~100k (~$0.002 total) |
 | Summarization | Groq | ~40 | ~10k |
 | Classification | Groq | 0 (auto path) | 0 |
 | **Total** | | | **~300k tokens** |
@@ -96,14 +99,14 @@ Per **100 Amharic articles**, expect higher editor token usage (Amharic output i
 - **Deterministic title fallback at publish time** — `extract_title(originalContent, content)` is tried before Groq summarization.
 - **Truncated light-task inputs** — headline uses first 1,500 chars, classification first 2,000 chars.
 - **Editor failure backoff/exhaustion** — failed editor items retry with exponential backoff (`editor_retry_backoff_seconds`, default 3600s) and stop after `max_editor_attempts` (default 3), avoiding endless repeated calls.
-- **Multi-key rotation on 429/quota** — Groq and Gemini keys cool down independently instead of hammering a limited key.
+- **Multi-key rotation on 429/quota** — Groq, OpenRouter, and Gemini keys cool down independently instead of hammering a limited key.
 
 ---
 
 ## 7. Multipliers and caveats
 
-- **Retries:** Gemini transient failures can multiply a call by up to **3×**; Groq by up to **2×**; backfill by up to **4×**.
+- **Retries:** OpenRouter/Gemini translation transient failures can multiply a call by up to **3×** (`OPENROUTER_MAX_ATTEMPTS` / `GEMINI_MAX_ATTEMPTS`), and a failing provider can additionally fall back to the other provider once; Groq by up to **2×**.
 - **Thinking budget:** editor uses `reasoning_effort: medium`, which can add significant output tokens per article; override with `GROQ_EDITOR_REASONING_EFFORT` if you want to trade quality for cost.
 - **Extracted titles:** `extract_title()` in `Scrapper.py` fills `title` for many posts (10 of 17 in the current sample), and the publish-time fallback recovers more, skipping Groq summarization.
 - **Category reuse:** auto-published items carry `editorCategory`, so Groq classification is normally skipped.
-- **Token accounting:** `Process.py` still does not log token usage. `backfill_translations.py` captures Gemini `usage` metadata and can calibrate real translation counts. Add usage logging to `groq_client`/`translator` if you want exact per-call reporting.
+- **Token accounting:** `Process.py` still does not log token usage. `translator.generate_text_with_metadata()` returns `{provider, model, usage}` (OpenRouter returns token counts plus actual `cost`), and `backfill_translations.py` stores that under `retranslationUsage`. Add usage logging to `groq_client`/`translator` if you want exact per-call reporting.

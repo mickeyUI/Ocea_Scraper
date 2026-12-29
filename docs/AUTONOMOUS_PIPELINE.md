@@ -30,7 +30,7 @@ Policy decision (policy.py)
 Process.py
    ├─ existing sourceKey check → skip LLM if already published
    ├─ per-sourceKey process lock → prevents duplicate concurrent work
-   ├─ language detection → exactly ONE translation → Gemini (translator.py)
+   ├─ language detection → exactly ONE translation → OpenRouter / Gemini fallback (translator.py)
    ├─ title → extracted title (scraper or deterministic fallback), or Groq summarization only when no title exists
    ├─ category/importance/breaking → AI editor values, or Groq classification
    ├─ image → Supabase (only after LLM stages succeed)
@@ -80,7 +80,8 @@ Key idea: **the worker edits and classifies, the YAML policy decides, and the da
           ▼
 ┌─────────────────────────────┐
 │ Process.py                  │
-│ • Gemini translation        │
+│ • OpenRouter translation    │
+│   (Gemini fallback)         │
 │ • title + classification    │
 │ • Supabase image upload     │
 │ • Firestore save            │
@@ -125,7 +126,7 @@ Scraped item shape:
 
 ### 3.2 Deterministic cleanup — `clean_text()`
 
-Runs before any AI involvement. It does **not** use Gemini.
+Runs before any AI involvement. It does **not** call a translation provider.
 
 Order of operations:
 
@@ -276,7 +277,12 @@ Groq is called through `groq_client.generate_text()`:
 - per-key cooldowns on 429/quota errors (rotates immediately to the next key)
 - retries on transient failures, rotating keys on timeout/transport errors when multiple keys exist
 
-Translation stays on Gemini (`translator.py`): `GEMINI_API_KEY*` multi-key rotation, `thinking_level: low`, `GEMINI_TIMEOUT_MS` (default `600000`, 10 minutes), `GEMINI_MAX_ATTEMPTS` (default `3`), and `GEMINI_RETRY_BASE_BACKOFF_SECONDS` (default `5`, doubling per attempt). Transient failures (503 high demand, timeouts, connection errors) retry up to `GEMINI_MAX_ATTEMPTS` across keys via round-robin instead of excluding keys after one failure. Rate-limit/quota errors still cool the key down and rotate immediately.
+Translations go through `translator.py`, which supports two providers: **OpenRouter** (primary) and **Gemini** (fallback).
+
+- **Provider selection:** `TRANSLATION_PROVIDER=auto` (default) uses OpenRouter when an `OPENROUTER_API_KEY*` key is configured, otherwise Gemini. `openrouter` or `gemini` forces the primary. With `TRANSLATION_FALLBACK` enabled (default `1`), a failing primary falls back to the other configured provider; the failed provider is then skipped for `TRANSLATION_PROVIDER_FAILURE_COOLDOWN_SECONDS` (default `60`s) so every post does not pay the timeout again. Set `TRANSLATION_FALLBACK=0` to disable fallback.
+- **OpenRouter:** `OPENROUTER_MODEL` (default `google/gemma-4-31b-it`), `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`), `OPENROUTER_TIMEOUT_MS` (default `120000` = 2 minutes), `OPENROUTER_MAX_ATTEMPTS` (default `3`), and multi-key rotation via `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `OPENROUTER_API_KEY_*` (legacy `OPEN_ROUTER_*` names also accepted). Error logs include OpenRouter's upstream provider name from the error metadata.
+- **Gemini fallback:** `GEMINI_API_KEY*` multi-key rotation, `thinking_level: low`, `GEMINI_TIMEOUT_MS` (default `600000`, 10 minutes), `GEMINI_MAX_ATTEMPTS` (default `3`), and `GEMINI_RETRY_BASE_BACKOFF_SECONDS` (default `5`, doubling per attempt).
+- **Retries:** transient failures (503 high demand, timeouts, connection errors) retry up to the provider's max attempts across keys via round-robin instead of excluding keys after one failure. Rate-limit/quota errors cool the key down and rotate immediately. `GEMINI_RETRY_BASE_BACKOFF_SECONDS` is the shared backoff base for both providers.
 
 The editor instruction is intentionally conservative:
 
@@ -441,9 +447,9 @@ Steps:
 
 1. **Early publish check:** if `sourceKey` already exists in Firestore (`post_exists`), return success immediately without any LLM calls. If the Firestore check fails, return failure rather than spending tokens blindly.
 2. **Per-sourceKey process lock:** `ScraperScript/.process_locks/<hash>.lock` prevents the API and auto worker (or duplicate clicks) from processing the same post concurrently. Busy = return failure; stale locks older than 30 min are cleared.
-3. **Language detection before translation:** normalize/`local script` detection (Ethiopic vs Latin) happens first, then exactly **one** Gemini translation call per post:
-   - `Amh` → `textAm = content`, `textEn = Gemini`
-   - `En` (or detected English) → `textEn = content`, `textAm = Gemini`
+3. **Language detection before translation:** normalize/`local script` detection (Ethiopic vs Latin) happens first, then exactly **one** translation call per post (OpenRouter by default, Gemini fallback):
+   - `Amh` → `textAm = content`, `textEn = translator`
+   - `En` (or detected English) → `textEn = content`, `textAm = translator`
    - an AI-edited item already carries `editor.language`, so this usually matches.
 4. Title:
    - provided `title` → `summarizedText`
@@ -630,7 +636,7 @@ Each cycle:
 | `ScraperScript/editor.py` | Groq editorial pass and structured result normalization |
 | `ScraperScript/auto_worker.py` | Autonomous scrape → edit → decide → publish loop, audit, status, duplicate pre-check, editor backoff, lock |
 | `ScraperScript/Process.py` | Early publish check, process lock, single translation after detection, title fallback, classification, Firestore payload |
-| `ScraperScript/translator.py` | Gemini client (translations), key rotation, cooldowns |
+| `ScraperScript/translator.py` | Translation client: OpenRouter primary (default `google/gemma-4-31b-it`), Gemini fallback, key rotation, cooldowns, provider fallback |
 | `ScraperScript/groq_client.py` | Multi-key Groq client: editorial pass, headline generation, classification fallback |
 | `ScraperScript/firebase_client.py` | Firestore reads, `post_exists`, idempotent publish |
 | `ScraperScript/main.py` | FastAPI endpoints used by the dashboard |
@@ -790,14 +796,26 @@ worker:
 | `TELEGRAM_API_HASH` | Telethon |
 | `TELEGRAM_PHONE` | Telethon |
 | `SESSION_STRING` | Telethon |
-| `GEMINI_API_KEY` | translation |
+| `TRANSLATION_PROVIDER` | Translation provider: `auto` (default), `openrouter`, or `gemini` |
+| `TRANSLATION_FALLBACK` | `1` (default) = fall back to the other configured provider; `0` = disable |
+| `TRANSLATION_PROVIDER_FAILURE_COOLDOWN_SECONDS` | How long a failed primary provider is skipped after fallback (default `60`) |
+| `OPENROUTER_API_KEY` | translation (primary) |
+| `OPENROUTER_API_KEYS` | comma/space-separated OpenRouter keys |
+| `OPENROUTER_API_KEY_*` | additional numbered OpenRouter keys (`OPEN_ROUTER_*` names also accepted) |
+| `OPENROUTER_MODEL` | OpenRouter model override (default `google/gemma-4-31b-it`) |
+| `OPENROUTER_BASE_URL` | OpenRouter API base (default `https://openrouter.ai/api/v1`) |
+| `OPENROUTER_TIMEOUT_MS` | OpenRouter request timeout in ms (default `120000` = 2 min) |
+| `OPENROUTER_MAX_ATTEMPTS` | OpenRouter transient retry attempts (default `3`) |
+| `OPENROUTER_APP_TITLE` | `X-Title` header sent to OpenRouter (default `Ocea Scraper`) |
+| `OPENROUTER_SITE_URL` | optional `HTTP-Referer` header sent to OpenRouter |
+| `GEMINI_API_KEY` | translation fallback |
 | `GEMINI_API_KEYS` | comma/space-separated Gemini keys |
 | `GEMINI_API_KEY_*` | additional numbered Gemini keys |
-| `GEMINI_MODEL` | Gemini model override (default `gemini-4-hydrogen`) |
+| `GEMINI_MODEL` | Gemini model override (default `gemini-3.8-flash`) |
 | `GEMINI_TIMEOUT_MS` | Gemini client timeout in ms (default `600000` = 10 min) |
 | `GEMINI_MAX_ATTEMPTS` | Gemini transient retry attempts (default `3`) |
-| `GEMINI_RETRY_BASE_BACKOFF_SECONDS` | Gemini retry backoff base seconds, doubles per attempt (default `5`) |
-| `GEMINI_TRANSLATION_THINKING_LEVEL` | Thinking level for translations (default `low`) |
+| `GEMINI_RETRY_BASE_BACKOFF_SECONDS` | Retry backoff base seconds for translations, doubles per attempt (default `5`) |
+| `GEMINI_TRANSLATION_THINKING_LEVEL` | Gemini thinking level for translations (default `low`) |
 | `GROQ_API_KEY` | editorial pass + headline + classification |
 | `GROQ_API_KEYS` | comma/space-separated Groq keys |
 | `GROQ_API_KEY_*` | additional numbered Groq keys |
@@ -924,7 +942,7 @@ The editor-panel **Title** field is saved with the item and used directly as Fir
 | Worker exits immediately | `auto_worker.lock` exists | Confirm no worker is running, then delete the lock |
 | AI edits never appear | Policy changed but worker not restarted | Restart the worker |
 | Items stay `New` | Prefilter/editor not reached, or max items per cycle reached | Check `auto_worker_status.json` and audit log |
-| Gemini errors / timeouts | Missing keys, quota, cooldown, 503 high demand, or slow request (translation) | Check `.env` and retry logs; raise `GEMINI_TIMEOUT_MS`/`GEMINI_MAX_ATTEMPTS` if needed; transient errors retry with exponential backoff; wait for rate-limit cooldown |
+| Translation (OpenRouter/Gemini) errors / timeouts | Missing keys, quota, cooldown, upstream 429/503, or slow request | Check `.env` and retry logs (OpenRouter logs include the upstream provider name); raise `OPENROUTER_TIMEOUT_MS`/`OPENROUTER_MAX_ATTEMPTS` (or Gemini equivalents) if needed; OpenRouter falls back to Gemini when configured; transient errors retry with exponential backoff; wait for rate-limit cooldown |
 | Groq editor errors / rate limits | All Groq keys cooling down or invalid JSON | Check `.env` key list and retry logs; keys rotate automatically on 429; failed items back off and stop after `max_editor_attempts` |
 | Item stuck in review with `editorExhausted` | Editor failed `max_editor_attempts` times | Fix the cause, clear `editorExhausted`/`editorAttempts`/`editorError` on the item to retry |
 | Publish reports failure while another process is publishing | Per-`sourceKey` process lock held | Wait for the active process; worker retries after `retry_failed_process_after_seconds` |
@@ -964,7 +982,7 @@ The editor-panel **Title** field is saved with the item and used directly as Fir
   - Amharic `።` sentence boundary
 - Deterministic cleanup tested for Addis Standard link removal and label handling.
 
-No live end-to-end publish was run during development because it would call Telegram, Gemini, Supabase, and Firestore and modify production data.
+No live end-to-end publish was run during development because it would call Telegram, the translation provider (OpenRouter/Gemini), Supabase, and Firestore and modify production data.
 
 ---
 
