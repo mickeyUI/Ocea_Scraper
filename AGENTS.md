@@ -1,8 +1,9 @@
 # Repository Guidelines
 
-## Git workflow — auto-commit
+## Git workflow — milestone commits
 
-- **Commit automatically whenever there is a natural checkpoint** (a feature, fix, refactor, or docs change is complete and verified). Do not stop to ask for permission to commit.
+- **Commit only at meaningful milestones**: a complete feature, bug fix, refactor, or substantial documentation deliverable that is finished and verified. Commit automatically at those points without stopping to ask for permission.
+- **Do not commit trivial or incremental changes** (small doc tweaks, single-line edits, typo fixes, minor config changes). Batch related small changes and commit them together with the next coherent milestone, or when the user explicitly asks to commit.
 - Commit like a professional:
   - Stage only files relevant to the change; never mix unrelated changes or runtime data into a feature commit.
   - Use Conventional Commit style subjects: `feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `chore: ...`.
